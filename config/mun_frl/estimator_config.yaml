@@ -15,10 +15,13 @@
 
 verbosity: "ALL" # ALL, DEBUG, INFO, WARNING, ERROR, SILENT
 
+publish_global_to_imu_tf: true # if we should publish the global->imu transform (for rviz, etc)
+publish_calibration_tf: true # if we should publish the imu->cam transform (for rviz, etc)
+
 use_fej: true # if first-estimate Jacobians should be used (enable for good consistency)
 integration: "rk4" # discrete, rk4, analytical (if rk4 or analytical used then analytical covariance propagation is used)
-use_stereo: true # if we have more than 1 camera, if we should try to track stereo constraints
-max_cameras: 2 # how many cameras we have 1 = mono, 2 = stereo, >2 = binocular (all mono tracking)
+use_stereo: false # if we have more than 1 camera, if we should try to track stereo constraints
+max_cameras: 1 # how many cameras we have 1 = mono, 2 = stereo, >2 = binocular (all mono tracking)
 
 calib_cam_extrinsics: true
 calib_cam_intrinsics: true
@@ -52,7 +55,7 @@ zupt_only_at_beginning: true
 
 # GPS fusion: single-filter, position-domain (i.e. loosely coupled -- the measurement is a receiver PVT
 # solution, not raw pseudoranges). See ov_msckf/src/update/UpdaterGPS.h for the full design notes.
-gps_enabled: true
+gps_enabled: true # if we should fuse GPS into the filter (requires a valid NavSatFix topic)
 gps_chi2_multipler: 5.0 # chi2 gate multiplier applied to both per-fix updates and the delayed-init gate
 gps_noise_floor: 0.5 # minimum std (meters, per axis) we floor the reported fix covariance to
 gps_noise_multiplier: 1.0 # multiplier applied to the (floored) covariance from the GPS message
@@ -94,7 +97,7 @@ init_dyn_mle_max_iter: 50
 init_dyn_mle_max_time: 0.05
 init_dyn_mle_max_threads: 6
 init_dyn_num_pose: 6
-init_dyn_min_deg: 10.0
+init_dyn_min_deg: 15.0
 
 init_dyn_inflation_ori: 10
 init_dyn_inflation_vel: 100
