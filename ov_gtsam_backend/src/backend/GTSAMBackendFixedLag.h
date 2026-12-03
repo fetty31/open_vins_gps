@@ -26,6 +26,8 @@
 #include <memory>
 #include <unordered_map>
 #include <vector>
+#include <unordered_set>
+#include <algorithm>
 
 using gtsam::symbol_shorthand::X; // Pose3 (x,y,z, r,p,y)
 using gtsam::symbol_shorthand::V; // Velocity (vx,vy,vz)
@@ -47,6 +49,8 @@ struct BackendState {
 
 class GTSAMBackendFixedLag {
 public:
+    using SmartFactor = gtsam::SmartProjectionPoseFactor<gtsam::Cal3_S2>;
+
     /**
      * @brief Construct a fixed-lag GTSAM smoothing backend.
      * @param lag_seconds Time span, in seconds, retained by the fixed-lag smoother.
@@ -120,6 +124,8 @@ public:
 
     size_t getNumStates() const;
 
+    BackendState getBackendState() const;
+
     /**
      * @brief Process a GPS position measurement in ENU / Global coordinates.
      * @param timestamp Timestamp of the GPS packet.
@@ -148,10 +154,13 @@ private:
     void extractAndBuildSmartFactors(const std::shared_ptr<ov_core::FeatureDatabase>& feat_db, 
                                      double current_time, 
                                      const std::vector<int>& active_sensor_ids);
-
+    
     double lag_;
     size_t keyframe_counter_{0};
     double current_timestamp_{0.0};
+
+    mutable std::mutex mtx_; // Mutex for thread-safe access to the backend (
+    // TODO: consider finer-grained locking for performance, e.g. imu, image, and GPS processing can be done in parallel with separate locks)
 
     // Camera calibration
     gtsam::Cal3_S2::shared_ptr K_;
@@ -180,7 +189,6 @@ private:
 
     // Smart Projection Factors
     //  Keeps observations without explicit 3D landmarks in state (similar approach to nullspace projection in MSCKF update)
-    using SmartFactor = gtsam::SmartProjectionPoseFactor<gtsam::Cal3_S2>;
     std::unordered_map<size_t, std::shared_ptr<SmartFactor>> smart_factors_;
 
     // Noises

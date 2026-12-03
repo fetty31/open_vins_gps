@@ -119,18 +119,20 @@ VioManager::VioManager(VioManagerOptions &params_) : thread_init_running(false),
     // NOTE: camera_extrinsics stores T_cam_imu = [R_ItoC, p_IinC] although in yaml they are defined as T_imu_cam = [R_CtoI, pCinI]
   Eigen::Matrix<double, 7, 1> cam_eigen = params.camera_extrinsics.at(0);
 
-    // Extract JPL Quaternion [x, y, z, w] and convert to Eigen Quaternion (w, x, y, z)
+  // Extract JPL quaternion [qx, qy, qz, qw]
   Eigen::Vector4d q_vec = cam_eigen.block<4, 1>(0, 0);
-  Eigen::Quaterniond q_ItoC(q_vec(3), q_vec(0), q_vec(1), q_vec(2));
 
-  Eigen::Matrix3d R_ItoC = q_ItoC.toRotationMatrix();
+  // OpenVINS JPL convention: R_ItoC
+  Eigen::Matrix3d R_ItoC = ov_core::quat_2_Rot(q_vec);
+
+  // Translation
   Eigen::Vector3d p_IinC = cam_eigen.block<3, 1>(4, 0);
 
-    // Invert to obtain T_CtoI (Body -> Camera pose in Body frame)
+  // Invert to obtain T_CtoI (Body -> Camera pose in Body frame)
   Eigen::Matrix3d R_CtoI = R_ItoC.transpose();
   Eigen::Vector3d p_CinI = -R_CtoI * p_IinC;
 
-    // Construct GTSAM Pose3 (uniform C++17 initialization)
+  // Construct GTSAM Pose3 (uniform C++17 initialization)
   gtsam::Pose3 body_P_cam{gtsam::Rot3(R_CtoI), gtsam::Point3(p_CinI)};
 
   double lag_window_seconds = params.state_options.max_clone_size * 0.1; // window size in seconds (assuming 10 Hz camera rate)
@@ -248,6 +250,8 @@ void VioManager::track_image_and_update(const ov_core::CameraData &message_const
 }
 
 void VioManager::do_feature_propagate_update(const ov_core::CameraData &message) {
+
+  PRINT_DEBUG(BLUE "[GTSAM]: Feature Propagation and Update at t=%.6f\n" RESET, message.timestamp);
 
   // Return if the camera measurement is out of order
   if (state->_timestamp > message.timestamp) {

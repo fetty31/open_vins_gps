@@ -247,7 +247,7 @@ public:
   static void marginalize_slam(std::shared_ptr<State> state);
 
   /**
-   * @brief Convierte un NavState y ConstantBias de GTSAM al vector nominal 16x1 de OpenVINS para el tipo IMU.
+   * @brief Fills openVINS IMU state with gtsam NavState and imuBias
    * Vector layout: [qx, qy, qz, qw, px, py, pz, vx, vy, vz, bgx, bgy, bgz, bax, bay, baz]
    */
   static Eigen::Matrix<double, 16, 1> get_state_imu(const gtsam::NavState &current_state,

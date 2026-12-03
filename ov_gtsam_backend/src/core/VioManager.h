@@ -86,12 +86,6 @@ public:
   void feed_measurement_gps(const ov_core::GpsData &message);
 
   /**
-   * @brief Feeds simulated camera measurements.
-   */
-  void feed_measurement_simulation(double timestamp, const std::vector<int> &camids,
-                                   const std::vector<std::vector<std::pair<size_t, Eigen::VectorXf>>> &feats);
-
-  /**
    * @brief Initializes the state with ground truth if necessary.
    */
   void initialize_with_gt(Eigen::Matrix<double, 17, 1> imustate);
