@@ -116,6 +116,7 @@ VioManager::VioManager(VioManagerOptions &params_) : thread_init_running(false),
 
   // Extrinsics Body -> Camera
     // Extract 7x1 extrinsics vector: [qx, qy, qz, qw, px, py, pz] (JPL quaternion + p_IinC)
+    // NOTE: camera_extrinsics stores T_cam_imu = [R_ItoC, p_IinC] although in yaml they are defined as T_imu_cam = [R_CtoI, pCinI]
   Eigen::Matrix<double, 7, 1> cam_eigen = params.camera_extrinsics.at(0);
 
     // Extract JPL Quaternion [x, y, z, w] and convert to Eigen Quaternion (w, x, y, z)
@@ -239,6 +240,9 @@ void VioManager::track_image_and_update(const ov_core::CameraData &message_const
     }
   }
 
+  double time_track = (rT2 - rT1).total_microseconds() * 1e-3;
+  PRINT_DEBUG(BLUE "[TIME]: %.4f ms for tracking\n" RESET, time_track);
+
   // Propagate and update (GTSAM backend)
   do_feature_propagate_update(message);
 }
@@ -260,11 +264,11 @@ void VioManager::do_feature_propagate_update(const ov_core::CameraData &message)
   // If we have not reached max clones, we should just return...
   // This isn't super ideal, but it keeps the logic after this easier...
   // We can start processing things when we have at least 5 clones since we can start triangulating things...
-  if ((int)state->_clones_IMU.size() < std::min(state->_options.max_clone_size, 5)) {
-    PRINT_DEBUG("waiting for enough clone states (%d of %d)....\n", (int)state->_clones_IMU.size(),
-                std::min(state->_options.max_clone_size, 5));
-    return;
-  }
+  // if ((int)gtsam_backend->getNumStates() < std::min(state->_options.max_clone_size, 5)) {
+  //   PRINT_DEBUG("waiting for enough clone states (%d of %d)....\n", (int)gtsam_backend->getNumStates(),
+  //               std::min(state->_options.max_clone_size, 5));
+  //   return;
+  // }
 
   // Return if we where unable to propagate
   if (state->_timestamp != message.timestamp) {

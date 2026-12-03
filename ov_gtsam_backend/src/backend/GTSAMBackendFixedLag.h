@@ -34,10 +34,15 @@ using gtsam::symbol_shorthand::L; // Point3 SLAM Landmark (x,y,z)
 
 namespace ov_gtsam_backend {
 
-struct FeatureMeasurement {
-    size_t id;
-    gtsam::Point2 u; // Normalized measurement in the image plane (or pixels with calibration)
-    bool is_slam_candidate{false};
+struct BackendState {
+    double timestamp;
+
+    gtsam::NavState navstate;
+    gtsam::imuBias::ConstantBias bias;
+
+    Eigen::MatrixXd covariance;
+
+    size_t numStates;
 };
 
 class GTSAMBackendFixedLag {
@@ -108,6 +113,12 @@ public:
      * @return true if initialize() has succeeded; false otherwise.
      */
     bool isInitialized() const { return is_initialized_; }
+
+    // Eigen::MatrixXd getCurrentCovariance() const;
+
+    // std::optional<gtsam::NavState> getPropagatedState(double timestamp) const;
+
+    size_t getNumStates() const;
 
     /**
      * @brief Process a GPS position measurement in ENU / Global coordinates.

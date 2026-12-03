@@ -259,16 +259,6 @@ void GTSAMBackendFixedLag::processImage(double timestamp,
 
 //     PRINT_DEBUG(GREEN "[GTSAM] Camera features (%zu) added as smart factor.\n" RESET, features.size());
 
-//     // 3. Execute iSAM2 incrementally
-//     smoother_.update(new_factors_, new_values_, new_timestamps_);
-
-//     new_factors_.resize(0);
-//     new_values_.clear();
-//     new_timestamps_.clear();
-
-//     PRINT_DEBUG(GREEN "[GTSAM] Smoother updated.\n" RESET);
-// }
-
 bool GTSAMBackendFixedLag::processGps(double timestamp, 
                                      const gtsam::Point3& gps_position, 
                                      const gtsam::Point3& body_P_antenna, 
@@ -392,6 +382,10 @@ gtsam::imuBias::ConstantBias GTSAMBackendFixedLag::getCurrentBias() const {
     return smoother_.calculateEstimate().at<gtsam::imuBias::ConstantBias>(B(keyframe_counter_));
 }
 
+size_t GTSAMBackendFixedLag::getNumStates() const {
+    return active_keyframe_timestamps_.size();
+}
+
 void GTSAMBackendFixedLag::extractAndBuildSmartFactors(const std::shared_ptr<ov_core::FeatureDatabase>& feat_db, 
                                                        double current_time, 
                                                        const std::vector<int>& active_sensor_ids) {
@@ -452,8 +446,10 @@ void GTSAMBackendFixedLag::extractAndBuildSmartFactors(const std::shared_ptr<ov_
     std::sort(ready_tracks.begin(), ready_tracks.end(), compare_feat);
 
     // Limit the number of features to process in this update
-    if ((int)ready_tracks.size() > 5000) // for now hardcoded limits (TODO: make them parameters)
-        ready_tracks.erase(ready_tracks.begin(), ready_tracks.end() - 1000);
+    if ((int)ready_tracks.size() > 5000){ // for now hardcoded limits (TODO: make them parameters)
+        size_t discart_feat_size = ready_tracks.size() - 5000;
+        ready_tracks.erase(ready_tracks.begin(), ready_tracks.end() - discart_feat_size);
+    }
 
     // Configure Smart Factor parameters
     gtsam::SmartProjectionParams smart_params;
@@ -472,7 +468,7 @@ void GTSAMBackendFixedLag::extractAndBuildSmartFactors(const std::shared_ptr<ov_
         size_t valid_obs_count = 0;
 
         for (const auto &[cam_id, timestamps] : feat->timestamps) {
-            const auto &uvs_norm = feat->uvs_norm.at(cam_id);
+            const auto &uvs = feat->uvs.at(cam_id);
 
             for (size_t i = 0; i < timestamps.size(); ++i) {
                 double t = timestamps[i];
@@ -486,15 +482,15 @@ void GTSAMBackendFixedLag::extractAndBuildSmartFactors(const std::shared_ptr<ov_
                         continue;
                     }
 
-                    gtsam::Point2 measurement(uvs_norm[i].x(), uvs_norm[i].y());
+                    gtsam::Point2 measurement(uvs[i].x(), uvs[i].y());
                     smart_factor->add(measurement, X(kf_id));
                     valid_obs_count++;
                 }
             }
         }
 
-        // Add to graph if observed in >= 3 active keyframes
-        if (valid_obs_count >= 3) {
+        // Add to graph if observed in >= 2 active keyframes
+        if (valid_obs_count >= 2) {
             new_factors_.add(smart_factor);
             feat->to_delete = true;
         }
