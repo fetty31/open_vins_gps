@@ -45,6 +45,10 @@ namespace ov_init {
 class InertialInitializer;
 } // namespace ov_init
 
+namespace ov_gtsam_backend {
+class GTSAMBackendFixedLag;
+} // namespace ov_gtsam_backend
+
 namespace ov_msckf {
 
 class State;
@@ -233,6 +237,9 @@ protected:
 
   /// Our zero velocity tracker
   std::shared_ptr<UpdaterZeroVelocity> updaterZUPT;
+
+  // GTSAM pose-graph backend for fixed-lag smoothing
+  std::shared_ptr<ov_gtsam_backend::GTSAMBackendFixedLag> gtsam_backend;
 
   /// Our GPS updater (nullptr unless params.gps.enabled)
   std::shared_ptr<UpdaterGPS> updaterGPS;

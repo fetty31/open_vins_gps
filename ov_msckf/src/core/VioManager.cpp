@@ -61,6 +61,7 @@ VioManager::VioManager(VioManagerOptions &params_) : thread_init_running(false),
   params.print_and_load_noise();
   params.print_and_load_state();
   params.print_and_load_trackers();
+  params.print_and_load_gps();
 
   // This will globally set the thread count we will use
   // -1 will reset to the system default threading (usually the num of cores)
@@ -177,6 +178,9 @@ VioManager::VioManager(VioManagerOptions &params_) : thread_init_running(false),
   if (params.gps.enabled) {
     updaterGPS = std::make_shared<UpdaterGPS>(params.gps, propagator);
   }
+
+  double lag_window_seconds = params.state_options.max_clone_size * 0.1; // window size in seconds (assuming 10 Hz camera rate)
+  gtsam_backend = std::make_shared<ov_gtsam_backend::GTSAMBackendFixedLag>(lag_window_seconds);
 }
 
 void VioManager::feed_measurement_imu(const ov_core::ImuData &message) {
@@ -195,6 +199,10 @@ void VioManager::feed_measurement_imu(const ov_core::ImuData &message) {
   // Push back to our initializer
   if (!is_initialized_vio) {
     initializer->feed_imu(message, oldest_time);
+  } else {
+    // Pass IMU measurement to the GTSAM backend for preintegration
+    using ov_gtsam_backend::GTSAMUtils::toGtsamVector;
+    gtsam_backend->processImu(message.timestamp, toGtsamVector(message.am), toGtsamVector(message.wm));
   }
 
   // Push back to the zero velocity updater if it is enabled
@@ -264,6 +272,10 @@ void VioManager::drain_gps_queue(double t_cam_corrected) {
     // (propagate_and_clone() is always called with an uncorrected camera timestamp). Shift back once
     // here, or every lookup below silently misses unless calib_dt_CAMtoIMU is exactly zero.
     g.timestamp -= state->_calib_dt_CAMtoIMU->value()(0);
+
+    // Feed measurement to the backend (will be synced w.r.t current graph nodes)
+    gtsam_backend->processGps(g.timestamp, gtsam::Point3(g.meas_ENU(0), g.meas_ENU(1), g.meas_ENU(2)),
+                            gtsam::Point3(params.gps.leverarm_prior(0), params.gps.leverarm_prior(1), params.gps.leverarm_prior(2)));
 
     // propagate_and_clone() only moves forward, so a fix at/before the state timestamp is unusable
     // unless it lands on a live clone. Normal on the first drain after VIO init, when the queue still
@@ -729,6 +741,12 @@ void VioManager::do_feature_propagate_update(const ov_core::CameraData &message)
   // Finally marginalize the oldest clone if needed
   StateHelper::marginalize_old_clone(state);
   rT7 = boost::posix_time::microsec_clock::local_time();
+
+  //===================================================================================
+  // Backend update, and optimization
+  //===================================================================================
+
+  // To-Do
 
   //===================================================================================
   // Debug info, and stats tracking
