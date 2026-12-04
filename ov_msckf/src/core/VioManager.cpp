@@ -208,7 +208,9 @@ void VioManager::feed_measurement_gps(const ov_core::GpsData &message) {
 
   // Apply the fixed GPS-to-IMU time offset so the queue lives in the same (IMU) clock as t_cam_corrected
   ov_core::GpsData message_corrected = message;
-  message_corrected.timestamp += params.gps.toff;
+  if (!message_corrected.from_camera) {
+    message_corrected.timestamp += params.gps.toff;
+  }
 
   // Evaluation-only simulated outage. Dropping the fix here, before the queue or the updater, is what
   // makes it a faithful receiver outage: nothing downstream is told it existed, so no try_update()
@@ -233,7 +235,8 @@ void VioManager::feed_measurement_gps(const ov_core::GpsData &message) {
   }
 
   std::lock_guard<std::mutex> lck(gps_queue_mtx);
-  if (!gps_queue.empty() && message_corrected.timestamp < gps_queue.back().timestamp) {
+  if (!gps_queue.empty() && gps_queue.back().from_camera == message_corrected.from_camera &&
+      message_corrected.timestamp < gps_queue.back().timestamp) {
     PRINT_WARNING(YELLOW "[GPS]: dropping non-monotonic fix at t=%.6f (last queued t=%.6f)\n" RESET, message_corrected.timestamp,
                   gps_queue.back().timestamp);
     return;
@@ -263,7 +266,9 @@ void VioManager::drain_gps_queue(double t_cam_corrected) {
     // The queue is in the IMU clock, but _clones_IMU and _timestamp are keyed by the raw camera clock
     // (propagate_and_clone() is always called with an uncorrected camera timestamp). Shift back once
     // here, or every lookup below silently misses unless calib_dt_CAMtoIMU is exactly zero.
-    g.timestamp -= state->_calib_dt_CAMtoIMU->value()(0);
+    if (!g.from_camera) {
+      g.timestamp -= state->_calib_dt_CAMtoIMU->value()(0);
+    }
 
     // propagate_and_clone() only moves forward, so a fix at/before the state timestamp is unusable
     // unless it lands on a live clone. Normal on the first drain after VIO init, when the queue still

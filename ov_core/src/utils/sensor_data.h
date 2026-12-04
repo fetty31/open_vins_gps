@@ -63,6 +63,9 @@ struct GpsData {
   /// Measurement covariance of meas_ENU (3x3, ENU frame, meters^2)
   Eigen::Matrix<double, 3, 3> cov;
 
+  /// If the GPS measurement was obtained from a camera-based source (e.g., visual-inertial odometry)
+  bool from_camera = false;
+
   /// Sort function to allow for using of STL containers
   bool operator<(const GpsData &other) const { return timestamp < other.timestamp; }
 };

@@ -606,6 +606,7 @@ void ROS2Visualizer::callback_gps(const sensor_msgs::msg::NavSatFix::SharedPtr m
   message.timestamp = msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9;
   message.meas_ENU = meas_ENU;
   message.cov = cov;
+  message.from_camera = (msg->header.frame_id == "camera_fix");
   _app->feed_measurement_gps(message);
 
   // Record for the ENU path publisher (actual publish happens in visualize(), see publish_gps())
