@@ -122,7 +122,7 @@ public:
      * @brief Convert OpenVINS ov_type::PoseJPL state type to gtsam::Pose3
      */
     static inline gtsam::Pose3 toGtsamPose(const ov_type::PoseJPL& pose_jpl) {
-        Eigen::Matrix3d R = ov_core::quat_2_Rot(pose_jpl.quat());
+        Eigen::Matrix3d R = pose_jpl.Rot();
         Eigen::Vector3d p = pose_jpl.pos();
         return gtsam::Pose3(gtsam::Rot3(R), gtsam::Point3(p));
     }

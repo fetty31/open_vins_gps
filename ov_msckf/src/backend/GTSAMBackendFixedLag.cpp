@@ -113,7 +113,15 @@ void GTSAMBackendFixedLag::processImu(double timestamp, const gtsam::Vector3& ac
     }
 }
 
-void GTSAMBackendFixedLag::processKeyframe(double timestamp, const gtsam::Pose3& rel_pose_meas) {
+void GTSAMBackendFixedLag::processKeyframe(double timestamp, const gtsam::Pose3& new_pose) {
+    // Extract covariance matrix from the class default noise model and delegate
+    Eigen::Matrix6d default_cov = rel_pose_noise_->covariance();
+    processKeyframe(timestamp, new_pose, default_cov);
+}
+
+void GTSAMBackendFixedLag::processKeyframe(double timestamp, 
+                                           const gtsam::Pose3& new_pose, 
+                                           const Eigen::Matrix6d& rel_pose_cov) {
 
     std::lock_guard<std::mutex> lck(mtx_);
 
@@ -122,82 +130,22 @@ void GTSAMBackendFixedLag::processKeyframe(double timestamp, const gtsam::Pose3&
         return;
     }
 
-    keyframe_counter_++;
-    size_t prev_k = keyframe_counter_ - 1;
-    size_t curr_k = keyframe_counter_;
-    current_timestamp_ = timestamp;
-
-    // 1. Add IMU Preintegration Factor
-    gtsam::CombinedImuFactor imu_factor(X(prev_k), V(prev_k), 
-                                        X(curr_k), V(curr_k), 
-                                        B(prev_k), B(curr_k), 
-                                        *accumulated_imu_);
-    new_factors_.add(imu_factor);
-
-    // 2. Add OpenVINS Relative Pose BetweenFactor
-    gtsam::BetweenFactor<gtsam::Pose3> rel_pose_factor(X(prev_k), X(curr_k), rel_pose_meas, rel_pose_noise_);
-    new_factors_.add(rel_pose_factor);
-
-    PRINT_DEBUG(GREEN "[GTSAM] Added IMU & Relative Pose factors (kf %zu -> %zu) at t=%.9f\n" RESET, 
-                prev_k, curr_k, timestamp);
-
-    // 3. Predict state for initial value insertion
-    const gtsam::Values current_estimate = smoother_.calculateEstimate();
-    gtsam::NavState prev_state(current_estimate.at<gtsam::Pose3>(X(prev_k)),
-                               current_estimate.at<gtsam::Vector3>(V(prev_k)));
-    gtsam::imuBias::ConstantBias prev_bias = current_estimate.at<gtsam::imuBias::ConstantBias>(B(prev_k));
-    
-    gtsam::NavState predicted_state = accumulated_imu_->predict(prev_state, prev_bias);
-
-    new_values_.insert(X(curr_k), predicted_state.pose());
-    new_values_.insert(V(curr_k), predicted_state.velocity());
-    new_values_.insert(B(curr_k), prev_bias);
-
-    new_timestamps_[X(curr_k)] = timestamp;
-    new_timestamps_[V(curr_k)] = timestamp;
-    new_timestamps_[B(curr_k)] = timestamp;
-
-    // Reset preintegrator for next interval
-    accumulated_imu_->resetIntegrationAndSetBias(prev_bias);
-
-    // 4. Update sliding window lookup maps
-    active_keyframe_timestamps_.push_back({curr_k, timestamp});
-    timestamp_to_kf_id_[timestamp] = curr_k;
-
-    pruneExpiredKeyframeLookups();
-
-    // 5. Update Smoother
-    try {
-        smoother_.update(new_factors_, new_values_, new_timestamps_);
-    } catch (const gtsam::IndeterminateSystemException& e) {
-        gtsam::Key faulty_key = e.nearbyVariable();
-        gtsam::Symbol sym(faulty_key);
-        
-        PRINT_ERROR(RED "[GTSAM FATAL] Indeterminate system exception triggered!\n" RESET);
-        std::cerr << "Faulty Key Index: " << faulty_key << " (" << sym.chr() << sym.index() << ")" << std::endl;
-        new_factors_.print("Factors causing failure:\n");
-        new_values_.print("Values causing failure:\n");
-
-        throw std::runtime_error("GTSAM IndeterminateSystemException");
+    if (accumulated_imu_->deltaTij() <= 0.0) {
+        PRINT_DEBUG(RED "[GTSAM WARNING] No IMU measurements integrated. Skipping keyframe update.\n" RESET);
+        return;
     }
 
-    new_factors_.resize(0);
-    new_values_.clear();
-    new_timestamps_.clear();
-}
-
-void GTSAMBackendFixedLag::processKeyframe(double timestamp, 
-                                           const gtsam::Pose3& rel_pose_meas, 
-                                           const Eigen::Matrix6d& rel_pose_cov) {
-
-    std::lock_guard<std::mutex> lck(mtx_);
-
-    if (!is_initialized_) return;
-
     keyframe_counter_++;
     size_t prev_k = keyframe_counter_ - 1;
     size_t curr_k = keyframe_counter_;
     current_timestamp_ = timestamp;
+
+    // 0. Fetch latest estimate of previous node and compute relative pose
+    const gtsam::Values current_estimate = smoother_.calculateEstimate();
+    gtsam::Pose3 prev_pose = current_estimate.at<gtsam::Pose3>(X(prev_k));
+    
+    // Relative measurement: T_prev.between(T_curr) -> T_prev^{-1} * T_curr
+    gtsam::Pose3 rel_pose_meas = prev_pose.between(new_pose);
 
     // 1. Convert OpenVINS relative covariance to GTSAM Noise Model
     gtsam::noiseModel::Gaussian::shared_ptr dynamic_noise = GTSAMUtils::toGtsamNoiseModel(rel_pose_cov);
@@ -213,10 +161,11 @@ void GTSAMBackendFixedLag::processKeyframe(double timestamp,
     gtsam::BetweenFactor<gtsam::Pose3> rel_pose_factor(X(prev_k), X(curr_k), rel_pose_meas, dynamic_noise);
     new_factors_.add(rel_pose_factor);
 
-    // 4. Predict & Insert initial state values
-    const gtsam::Values current_estimate = smoother_.calculateEstimate();
-    gtsam::NavState prev_state(current_estimate.at<gtsam::Pose3>(X(prev_k)),
-                               current_estimate.at<gtsam::Vector3>(V(prev_k)));
+    PRINT_DEBUG(GREEN "[GTSAM] Added IMU & Relative Pose factors (kf %zu -> %zu) at t=%.9f\n" RESET, 
+                prev_k, curr_k, timestamp);
+
+    // 4. Predict state for initial value insertion
+    gtsam::NavState prev_state(prev_pose, current_estimate.at<gtsam::Vector3>(V(prev_k)));
     gtsam::imuBias::ConstantBias prev_bias = current_estimate.at<gtsam::imuBias::ConstantBias>(B(prev_k));
     
     gtsam::NavState predicted_state = accumulated_imu_->predict(prev_state, prev_bias);
@@ -229,14 +178,29 @@ void GTSAMBackendFixedLag::processKeyframe(double timestamp,
     new_timestamps_[V(curr_k)] = timestamp;
     new_timestamps_[B(curr_k)] = timestamp;
 
+    // Reset preintegrator for next interval
     accumulated_imu_->resetIntegrationAndSetBias(prev_bias);
 
+    // 5. Update sliding window lookup maps
     active_keyframe_timestamps_.push_back({curr_k, timestamp});
     timestamp_to_kf_id_[timestamp] = curr_k;
 
     pruneExpiredKeyframeLookups();
 
-    smoother_.update(new_factors_, new_values_, new_timestamps_);
+    // 6. Update Smoother
+    try {
+        smoother_.update(new_factors_, new_values_, new_timestamps_);
+    } catch (const gtsam::IndeterminateSystemException& e) {
+        gtsam::Key faulty_key = e.nearbyVariable();
+        gtsam::Symbol sym(faulty_key);
+        
+        PRINT_ERROR(RED "[GTSAM FATAL] Indeterminate system exception triggered!\n" RESET);
+        std::cerr << "Faulty Key Index: " << faulty_key << " (" << sym.chr() << sym.index() << ")" << std::endl;
+        new_factors_.print("Factors causing failure:\n");
+        new_values_.print("Values causing failure:\n");
+
+        throw std::runtime_error("GTSAM IndeterminateSystemException");
+    }
 
     new_factors_.resize(0);
     new_values_.clear();

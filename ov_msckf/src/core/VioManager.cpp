@@ -459,6 +459,10 @@ void VioManager::track_image_and_update(const ov_core::CameraData &message_const
       double time_track = (rT2 - rT1).total_microseconds() * 1e-6;
       PRINT_DEBUG(BLUE "[TIME]: %.4f seconds for tracking\n" RESET, time_track);
       return;
+    } else {
+      // To-Do: initialize the GTSAM backend with the initial state and covariance
+      // gtsam_backend->initialize(timestamp, initial_pose, initial_velocity, initial_bias, initial_covariance);
+      // return; // probably needed to wait for imu propagation (to-do: better if we handle this differently, not mandatory)
     }
   }
 
@@ -746,7 +750,13 @@ void VioManager::do_feature_propagate_update(const ov_core::CameraData &message)
   // Backend update, and optimization
   //===================================================================================
 
-  // To-Do
+  auto imu_clone = state->_clones_IMU.at(state->_timestamp);
+  // or state->_imu ??
+
+  using ov_gtsam_backend::GTSAMUtils::toGTSAMPose;
+
+  gtsam_backend->processKeyframe(state->_timestamp, 
+                               toGTSAMPose(*imu_clone));
 
   //===================================================================================
   // Debug info, and stats tracking
