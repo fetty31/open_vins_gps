@@ -8,6 +8,8 @@
 #include <memory>
 #include <limits>
 #include <iostream>
+#include <filesystem>
+#include <fstream>
 
 #include <gtsam/geometry/Pose3.h>
 #include <gtsam/geometry/Point3.h>
@@ -18,8 +20,8 @@
 #include <gtsam/nonlinear/NonlinearFactorGraph.h>
 #include <gtsam/nonlinear/Values.h>
 #include <gtsam/nonlinear/Symbol.h>
-#include <gtsam_unstable/nonlinear/IncrementalFixedLagSmoother.h>
-#include <gtsam/slam/GPSFactor.h>
+#include <gtsam/nonlinear/IncrementalFixedLagSmoother.h>
+#include <gtsam/navigation/GPSFactor.h>
 
 #include "utils/print.h"
 #include "utils/colors.h"
@@ -37,8 +39,7 @@ struct BackendState {
 
 class GTSAMBackendFixedLag {
 public:
-    GTSAMBackendFixedLag(double lag_seconds, 
-                         const gtsam::Pose3& body_P_sensor = gtsam::Pose3::Identity());
+    GTSAMBackendFixedLag(double lag_seconds);
     
     ~GTSAMBackendFixedLag() = default;
 
@@ -63,7 +64,7 @@ public:
     // Overload for relative pose with covariance
     void processKeyframe(double timestamp, 
                         const gtsam::Pose3& rel_pose_meas, 
-                        const Eigen::Matrix6d& rel_pose_cov);
+                        const Eigen::Matrix<double, 6, 6>& rel_pose_cov);
 
     bool processGps(double timestamp, 
                     const gtsam::Point3& gps_position, 
@@ -82,6 +83,7 @@ public:
 private:
     void setupNoiseModels();
     void pruneExpiredKeyframeLookups();
+    bool syncWithKeyframe(double timestamp, double max_time_diff, gtsam::Key& target_key);
 
     mutable std::mutex mtx_;
 
@@ -92,6 +94,9 @@ private:
     double last_imu_timestamp_;
     size_t keyframe_counter_;
 
+    // Last keyframe pose
+    std::optional<gtsam::Pose3> last_keyframe_pose_;
+
     // GTSAM Graph Objects
     gtsam::IncrementalFixedLagSmoother smoother_;
     gtsam::NonlinearFactorGraph new_factors_;
@@ -99,7 +104,7 @@ private:
     gtsam::FixedLagSmoother::KeyTimestampMap new_timestamps_;
 
     // Preintegration
-    boost::shared_ptr<gtsam::PreintegratedCombinedMeasurements::Params> imu_params_;
+    std::shared_ptr<gtsam::PreintegratedCombinedMeasurements::Params> imu_params_;
     std::unique_ptr<gtsam::PreintegratedCombinedMeasurements> accumulated_imu_;
 
     // Noise Models

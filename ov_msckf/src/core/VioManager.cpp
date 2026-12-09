@@ -44,6 +44,8 @@
 #include "update/UpdaterSLAM.h"
 #include "update/UpdaterZeroVelocity.h"
 
+#include "backend/GTSAMBackendFixedLag.h"
+
 using namespace ov_core;
 using namespace ov_type;
 using namespace ov_msckf;
@@ -180,7 +182,8 @@ VioManager::VioManager(VioManagerOptions &params_) : thread_init_running(false),
   }
 
   double lag_window_seconds = params.state_options.max_clone_size * 0.1; // window size in seconds (assuming 10 Hz camera rate)
-  gtsam_backend = std::make_shared<ov_gtsam_backend::GTSAMBackendFixedLag>(lag_window_seconds);
+  // gtsam_backend = std::make_shared<ov_gtsam_backend::GTSAMBackendFixedLag>(lag_window_seconds);
+  gtsam_backend = std::make_shared<ov_gtsam_backend::GTSAMBackendFixedLag>(20.0);
 }
 
 void VioManager::feed_measurement_imu(const ov_core::ImuData &message) {
@@ -201,8 +204,10 @@ void VioManager::feed_measurement_imu(const ov_core::ImuData &message) {
     initializer->feed_imu(message, oldest_time);
   } else {
     // Pass IMU measurement to the GTSAM backend for preintegration
-    using ov_gtsam_backend::GTSAMUtils::toGtsamVector;
-    gtsam_backend->processImu(message.timestamp, toGtsamVector(message.am), toGtsamVector(message.wm));
+    using namespace ov_gtsam_backend;
+    gtsam_backend->processImu(message.timestamp, 
+                              GTSAMUtils::toGtsamVector(message.am), 
+                              GTSAMUtils::toGtsamVector(message.wm));
   }
 
   // Push back to the zero velocity updater if it is enabled
@@ -274,8 +279,8 @@ void VioManager::drain_gps_queue(double t_cam_corrected) {
     g.timestamp -= state->_calib_dt_CAMtoIMU->value()(0);
 
     // Feed measurement to the backend (will be synced w.r.t current graph nodes)
-    gtsam_backend->processGps(g.timestamp, gtsam::Point3(g.meas_ENU(0), g.meas_ENU(1), g.meas_ENU(2)),
-                            gtsam::Point3(params.gps.leverarm_prior(0), params.gps.leverarm_prior(1), params.gps.leverarm_prior(2)));
+    // gtsam_backend->processGps(g.timestamp, gtsam::Point3(g.meas_ENU(0), g.meas_ENU(1), g.meas_ENU(2)),
+    //                         gtsam::Point3(params.gps.leverarm_prior(0), params.gps.leverarm_prior(1), params.gps.leverarm_prior(2)));
 
     // propagate_and_clone() only moves forward, so a fix at/before the state timestamp is unusable
     // unless it lands on a live clone. Normal on the first drain after VIO init, when the queue still
@@ -461,8 +466,12 @@ void VioManager::track_image_and_update(const ov_core::CameraData &message_const
       return;
     } else {
       // To-Do: initialize the GTSAM backend with the initial state and covariance
-      // gtsam_backend->initialize(timestamp, initial_pose, initial_velocity, initial_bias, initial_covariance);
-      // return; // probably needed to wait for imu propagation (to-do: better if we handle this differently, not mandatory)
+      using namespace ov_gtsam_backend;
+      gtsam::NavState nav_state;
+      gtsam::imuBias::ConstantBias initial_bias;
+      GTSAMUtils::toGtsamState(*(state->_imu), nav_state, initial_bias);
+      gtsam_backend->initialize(state->_timestamp, nav_state.pose(), nav_state.v(), initial_bias);
+      return; // probably needed to wait for imu propagation (to-do: better if we handle this differently, not mandatory)
     }
   }
 
@@ -753,10 +762,8 @@ void VioManager::do_feature_propagate_update(const ov_core::CameraData &message)
   auto imu_clone = state->_clones_IMU.at(state->_timestamp);
   // or state->_imu ??
 
-  using ov_gtsam_backend::GTSAMUtils::toGTSAMPose;
-
   gtsam_backend->processKeyframe(state->_timestamp, 
-                               toGTSAMPose(*imu_clone));
+                              ov_gtsam_backend::GTSAMUtils::toGtsamPose(*imu_clone));
 
   //===================================================================================
   // Debug info, and stats tracking
