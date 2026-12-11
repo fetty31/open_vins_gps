@@ -34,6 +34,8 @@
 #include "update/UpdaterOptions.h"
 #include "utils/NoiseManager.h"
 
+#include "backend/GTSAMBackendFixedLagOptions.h"
+
 #include "init/InertialInitializerOptions.h"
 
 #include "cam/CamEqui.h"
@@ -67,6 +69,8 @@ struct VioManagerOptions {
 
     // needs state_options to already be loaded (folds into state_options.do_calib_gps_leverarm)
     print_and_load_gps(parser);
+
+    print_and_load_backend(parser);
 
     // needs to be called last
     print_and_load_state(parser);
@@ -202,6 +206,18 @@ struct VioManagerOptions {
   void print_and_load_gps(const std::shared_ptr<ov_core::YamlParser> &parser = nullptr) {
     gps.print(parser);
     state_options.do_calib_gps_leverarm = gps.enabled && gps.do_calib_leverarm;
+  }
+
+  // GTSAM Backend ======================================
+
+  ov_gtsam_backend::BackendOptions backend;
+
+  /**
+   * @brief This function will load and print all Backend parameters.
+   * @param parser If not null, this parser will be used to load our parameters
+   */
+  void print_and_load_backend(const std::shared_ptr<ov_core::YamlParser> &parser = nullptr) {
+    backend.print(parser);
   }
 
   // STATE DEFAULTS ==========================

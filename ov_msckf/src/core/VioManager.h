@@ -130,6 +130,9 @@ public:
   /// Accessor to get the GPS updater (nullptr unless params.gps.enabled)
   std::shared_ptr<UpdaterGPS> get_updater_gps() { return updaterGPS; }
 
+  /// Accessor to GTSAM backend
+  std::shared_ptr<ov_gtsam_backend::GTSAMBackendFixedLag> get_gtsam_backend() { return gtsam_backend; }
+
   /// Get a nice visualization image of what tracks we have
   cv::Mat get_historical_viz_image();
 
@@ -240,6 +243,7 @@ protected:
 
   // GTSAM pose-graph backend for fixed-lag smoothing
   std::shared_ptr<ov_gtsam_backend::GTSAMBackendFixedLag> gtsam_backend;
+  double prev_gtsam_kf_timestamp;
 
   /// Our GPS updater (nullptr unless params.gps.enabled)
   std::shared_ptr<UpdaterGPS> updaterGPS;

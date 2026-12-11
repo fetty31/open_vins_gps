@@ -64,6 +64,7 @@ VioManager::VioManager(VioManagerOptions &params_) : thread_init_running(false),
   params.print_and_load_state();
   params.print_and_load_trackers();
   params.print_and_load_gps();
+  params.print_and_load_backend();
 
   // This will globally set the thread count we will use
   // -1 will reset to the system default threading (usually the num of cores)
@@ -181,9 +182,10 @@ VioManager::VioManager(VioManagerOptions &params_) : thread_init_running(false),
     updaterGPS = std::make_shared<UpdaterGPS>(params.gps, propagator);
   }
 
-  double lag_window_seconds = params.state_options.max_clone_size * 0.1; // window size in seconds (assuming 10 Hz camera rate)
-  // gtsam_backend = std::make_shared<ov_gtsam_backend::GTSAMBackendFixedLag>(lag_window_seconds);
-  gtsam_backend = std::make_shared<ov_gtsam_backend::GTSAMBackendFixedLag>(20.0);
+  if (params.backend.enabled)
+  {
+    gtsam_backend = std::make_shared<ov_gtsam_backend::GTSAMBackendFixedLag>(params.backend);
+  }
 }
 
 void VioManager::feed_measurement_imu(const ov_core::ImuData &message) {
@@ -202,7 +204,7 @@ void VioManager::feed_measurement_imu(const ov_core::ImuData &message) {
   // Push back to our initializer
   if (!is_initialized_vio) {
     initializer->feed_imu(message, oldest_time);
-  } else {
+  } else if(gtsam_backend){
     // Pass IMU measurement to the GTSAM backend for preintegration
     using namespace ov_gtsam_backend;
     gtsam_backend->processImu(message.timestamp, 
@@ -245,6 +247,21 @@ void VioManager::feed_measurement_gps(const ov_core::GpsData &message) {
     }
   }
 
+  // GTSAM Backend handles gps measurements by its own
+  if(is_initialized_vio)
+  {
+    auto g = message_corrected;
+    g.timestamp -= state->_calib_dt_CAMtoIMU->value()(0);
+
+    // Feed measurement to the backend (will be synced w.r.t current graph nodes)
+    if(gtsam_backend)
+    {
+      gtsam_backend->processGps(g.timestamp, gtsam::Point3(g.meas_ENU(0), g.meas_ENU(1), g.meas_ENU(2)),
+                                params.backend.gps_body_P_antenna);
+    }
+  }
+
+  // GPS Updater logic
   std::lock_guard<std::mutex> lck(gps_queue_mtx);
   if (!gps_queue.empty() && message_corrected.timestamp < gps_queue.back().timestamp) {
     PRINT_WARNING(YELLOW "[GPS]: dropping non-monotonic fix at t=%.6f (last queued t=%.6f)\n" RESET, message_corrected.timestamp,
@@ -277,10 +294,6 @@ void VioManager::drain_gps_queue(double t_cam_corrected) {
     // (propagate_and_clone() is always called with an uncorrected camera timestamp). Shift back once
     // here, or every lookup below silently misses unless calib_dt_CAMtoIMU is exactly zero.
     g.timestamp -= state->_calib_dt_CAMtoIMU->value()(0);
-
-    // Feed measurement to the backend (will be synced w.r.t current graph nodes)
-    // gtsam_backend->processGps(g.timestamp, gtsam::Point3(g.meas_ENU(0), g.meas_ENU(1), g.meas_ENU(2)),
-    //                         gtsam::Point3(params.gps.leverarm_prior(0), params.gps.leverarm_prior(1), params.gps.leverarm_prior(2)));
 
     // propagate_and_clone() only moves forward, so a fix at/before the state timestamp is unusable
     // unless it lands on a live clone. Normal on the first drain after VIO init, when the queue still
@@ -460,17 +473,54 @@ void VioManager::track_image_and_update(const ov_core::CameraData &message_const
   // TODO: Or if we are trying to reset the system, then do that here!
   if (!is_initialized_vio) {
     is_initialized_vio = try_to_initialize(message);
-    if (!is_initialized_vio) {
+    if (!is_initialized_vio) 
+    {
       double time_track = (rT2 - rT1).total_microseconds() * 1e-6;
       PRINT_DEBUG(BLUE "[TIME]: %.4f seconds for tracking\n" RESET, time_track);
       return;
-    } else {
-      // To-Do: initialize the GTSAM backend with the initial state and covariance
-      using namespace ov_gtsam_backend;
-      gtsam::NavState nav_state;
-      gtsam::imuBias::ConstantBias initial_bias;
-      GTSAMUtils::toGtsamState(*(state->_imu), nav_state, initial_bias);
-      gtsam_backend->initialize(state->_timestamp, nav_state.pose(), nav_state.v(), initial_bias);
+    } 
+    else if(gtsam_backend && !gtsam_backend->isInitialized())
+    {
+      double t0 = state->_timestamp;
+
+      // Convert initial IMU state to GTSAM types
+      gtsam::NavState nav0;
+      gtsam::imuBias::ConstantBias bias0;
+      ov_gtsam_backend::GTSAMUtils::toGtsamState(*(state->_imu), nav0, bias0);
+
+      // 1. Extract joint 15x15 initial covariance from OpenVINS [q, p, v, bg, ba]
+      std::vector<std::shared_ptr<ov_type::Type>> init_vars = {
+          state->_imu->pose(), // 6D: [q(0..2), p(3..5)]
+          state->_imu->v(),    // 3D: [v(6..8)]
+          state->_imu->bg(),   // 3D: [bg(9..11)]
+          state->_imu->ba()    // 3D: [ba(12..14)]
+      };
+      Eigen::MatrixXd P0_ov = ov_msckf::StateHelper::get_marginal_covariance(state, init_vars);
+
+      // 2. Pose covariance: transform [theta_local, p_global] -> GTSAM [rot_local, trans_local]
+      Eigen::Matrix<double, 6, 6> P0_pose =
+          ov_gtsam_backend::GTSAMUtils::toGtsamPoseCovariance(nav0.pose(), P0_ov.block<6, 6>(0, 0));
+
+      // 3. Velocity covariance: already 3x3 in global frame
+      Eigen::Matrix3d P0_vel = P0_ov.block<3, 3>(6, 6);
+
+      // 4. Bias covariance: reorder OpenVINS [bg(9..11), ba(12..14)] -> GTSAM [ba(0..2), bg(3..5)]
+      Eigen::Matrix<double, 6, 6> P0_bias = Eigen::Matrix<double, 6, 6>::Zero();
+      P0_bias.block<3, 3>(0, 0) = P0_ov.block<3, 3>(12, 12); // ba-ba
+      P0_bias.block<3, 3>(0, 3) = P0_ov.block<3, 3>(12, 9);  // ba-bg
+      P0_bias.block<3, 3>(3, 0) = P0_ov.block<3, 3>(9, 12);  // bg-ba
+      P0_bias.block<3, 3>(3, 3) = P0_ov.block<3, 3>(9, 9);   // bg-bg
+
+      gtsam_backend->initialize(t0, nav0.pose(), nav0.velocity(), bias0, P0_pose, P0_vel, P0_bias);
+      prev_gtsam_kf_timestamp = t0;
+
+      // using namespace ov_gtsam_backend;
+      // gtsam::NavState nav_state;
+      // gtsam::imuBias::ConstantBias initial_bias;
+      // GTSAMUtils::toGtsamState(*(state->_imu), nav_state, initial_bias);
+      // gtsam_backend->initialize(state->_timestamp, nav_state.pose(), nav_state.v(), initial_bias);
+      // prev_gtsam_kf_timestamp = state->_timestamp;
+
       return; // probably needed to wait for imu propagation (to-do: better if we handle this differently, not mandatory)
     }
   }
@@ -751,19 +801,57 @@ void VioManager::do_feature_propagate_update(const ov_core::CameraData &message)
     }
   }
 
-  // Finally marginalize the oldest clone if needed
-  StateHelper::marginalize_old_clone(state);
-  rT7 = boost::posix_time::microsec_clock::local_time();
-
   //===================================================================================
   // Backend update, and optimization
   //===================================================================================
 
-  auto imu_clone = state->_clones_IMU.at(state->_timestamp);
-  // or state->_imu ??
+  if (gtsam_backend) {
+    double now = state->_timestamp;
+    auto curr_clone = state->_clones_IMU.at(now);
+    gtsam::Pose3 T_curr = ov_gtsam_backend::GTSAMUtils::toGtsamPose(*curr_clone);
 
-  gtsam_backend->processKeyframe(state->_timestamp, 
-                              ov_gtsam_backend::GTSAMUtils::toGtsamPose(*imu_clone));
+    auto prev_it = state->_clones_IMU.find(prev_gtsam_kf_timestamp);
+    if (prev_it != state->_clones_IMU.end()) {
+      // 1. Extract joint 12x12 covariance [theta_prev, p_prev, theta_curr, p_curr]
+      std::vector<std::shared_ptr<ov_type::Type>> vars = {prev_it->second, curr_clone};
+      Eigen::MatrixXd P_joint = ov_msckf::StateHelper::get_marginal_covariance(state, vars);
+
+      Eigen::Matrix<double, 6, 6> P11_ov = P_joint.block<6, 6>(0, 0);
+      Eigen::Matrix<double, 6, 6> P12_ov = P_joint.block<6, 6>(0, 6);
+      Eigen::Matrix<double, 6, 6> P22_ov = P_joint.block<6, 6>(6, 6);
+
+      gtsam::Pose3 T_prev = ov_gtsam_backend::GTSAMUtils::toGtsamPose(*(prev_it->second));
+
+      // 2. Transform into GTSAM [rot_local, trans_local] relative covariance
+      Eigen::Matrix<double, 6, 6> rel_cov =
+          ov_gtsam_backend::GTSAMUtils::computeRelativeCovariance(T_prev, T_curr, P11_ov, P12_ov, P22_ov);
+
+      // 3. Inflate slightly to avoid double-counting IMU constraints in GTSAM
+      rel_cov *= params.backend.rel_pose_covariance_scale; // e.g. 2.0 - 5.0
+
+      gtsam_backend->processKeyframe(now, T_curr, rel_cov);
+    } else {
+      // Fallback to static config covariance if previous clone was already marginalized
+      gtsam_backend->processKeyframe(now, T_curr);
+    }
+
+    prev_gtsam_kf_timestamp = now;
+  }
+
+  // if(gtsam_backend)
+  // {
+  //   auto imu_clone = state->_clones_IMU.at(state->_timestamp);
+  //   // or state->_imu ??
+
+  //   gtsam_backend->processKeyframe(state->_timestamp, 
+  //                             ov_gtsam_backend::GTSAMUtils::toGtsamPose(*imu_clone));
+  // }
+
+
+  // Finally marginalize the oldest clone if needed
+  StateHelper::marginalize_old_clone(state);
+  rT7 = boost::posix_time::microsec_clock::local_time();
+  
 
   //===================================================================================
   // Debug info, and stats tracking

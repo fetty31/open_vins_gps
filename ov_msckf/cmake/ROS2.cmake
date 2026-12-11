@@ -7,6 +7,7 @@ find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(cv_bridge REQUIRED)
@@ -57,6 +58,7 @@ list(APPEND ament_libraries
         tf2_geometry_msgs
         std_msgs
         geometry_msgs
+        visualization_msgs
         sensor_msgs
         nav_msgs
         cv_bridge

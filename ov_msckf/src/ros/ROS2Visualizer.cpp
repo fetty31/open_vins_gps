@@ -34,6 +34,8 @@
 #include "utils/quat_ops.h"
 #include "utils/sensor_data.h"
 
+#include "backend/GTSAMBackendFixedLag.h"
+
 using namespace ov_core;
 using namespace ov_type;
 using namespace ov_msckf;
@@ -94,6 +96,18 @@ ROS2Visualizer::ROS2Visualizer(std::shared_ptr<rclcpp::Node> node, std::shared_p
   if (node->has_parameter("publish_calibration_tf")) {
     node->get_parameter<bool>("publish_calibration_tf", publish_calibration_tf);
   }
+
+  // GTSAM fixed-lag backend publishers
+  if (_app->get_params().backend.enabled) {
+    pub_odom_gtsam = node->create_publisher<nav_msgs::msg::Odometry>("odom_gtsam", 2);
+    PRINT_DEBUG("Publishing: %s\n", pub_odom_gtsam->get_topic_name());
+    pub_path_gtsam = node->create_publisher<nav_msgs::msg::Path>("path_gtsam", 2);
+    PRINT_DEBUG("Publishing: %s\n", pub_path_gtsam->get_topic_name());
+    pub_gtsam_navsat = node->create_publisher<sensor_msgs::msg::NavSatFix>("gtsam_navsatfix", 1);
+    PRINT_DEBUG("Publishing: %s\n", pub_gtsam_navsat->get_topic_name());
+  }
+
+  gtsam_graph_viz_ = std::make_unique<GTSAMGraphVisualizer>(_node);
 
   // Load groundtruth if we have it and are not doing simulation
   // NOTE: needs to be a csv ASL format file
@@ -276,6 +290,11 @@ void ROS2Visualizer::visualize() {
   // publish the estimated enu->global TF and the ENU path, if we are fusing GPS
   if (_app->get_params().gps.enabled) {
     publish_gps();
+  }
+
+  // publish GTSAM fixed-lag backend odometry and active window path
+  if (_app->get_params().backend.enabled) {
+    publish_gtsam_backend();
   }
 
   // publish points
@@ -771,6 +790,169 @@ void ROS2Visualizer::publish_gps() {
   arrENU.header.stamp = _node->now();
   arrENU.header.frame_id = "enu";
   pub_pathenu->publish(arrENU);
+}
+
+void ROS2Visualizer::publish_gtsam_backend() {
+
+  auto backend = _app->get_gtsam_backend();
+  if (backend == nullptr) {
+    return;
+  }
+
+  bool sub_odom = (pub_odom_gtsam != nullptr && pub_odom_gtsam->get_subscription_count() > 0);
+  bool sub_path = (pub_path_gtsam != nullptr && pub_path_gtsam->get_subscription_count() > 0);
+  bool sub_fix = (pub_gtsam_navsat != nullptr && pub_gtsam_navsat->get_subscription_count() > 0);
+  if (!sub_odom && !sub_path && !sub_fix) {
+    return;
+  }
+
+  ov_gtsam_backend::BackendState state = backend->getBackendState();
+  if (state.numStates == 0 || state.timestamp <= 0.0) {
+    return;
+  }
+
+  // 1. Publish current final solution as nav_msgs::msg::Odometry
+  if (sub_odom) {
+    nav_msgs::msg::Odometry odom_msg;
+    odom_msg.header.stamp = ROSVisualizerHelper::get_time_from_seconds(state.timestamp);
+    odom_msg.header.frame_id = "global";
+    odom_msg.child_frame_id = "imu";
+
+    const auto &pose = state.navstate.pose();
+    const auto &t = pose.translation();
+    const auto q = pose.rotation().toQuaternion();
+    const Eigen::Matrix3d R_BtoW = pose.rotation().matrix();
+    const Eigen::Matrix3d R_WtoB = R_BtoW.transpose();
+
+    odom_msg.pose.pose.position.x = t.x();
+    odom_msg.pose.pose.position.y = t.y();
+    odom_msg.pose.pose.position.z = t.z();
+    odom_msg.pose.pose.orientation.w = q.w();
+    odom_msg.pose.pose.orientation.x = q.x();
+    odom_msg.pose.pose.orientation.y = q.y();
+    odom_msg.pose.pose.orientation.z = q.z();
+
+    // 1a. Reorder pose covariance from GTSAM [rot(0..2), trans(3..5)] to ROS [pos(0..2), ori(3..5)]
+    Eigen::Matrix<double, 6, 6> cov_body = Eigen::Matrix<double, 6, 6>::Zero();
+    cov_body.block<3, 3>(0, 0) = state.pose_cov.block<3, 3>(3, 3); // pos-pos
+    cov_body.block<3, 3>(0, 3) = state.pose_cov.block<3, 3>(3, 0); // pos-ori
+    cov_body.block<3, 3>(3, 0) = state.pose_cov.block<3, 3>(0, 3); // ori-pos
+    cov_body.block<3, 3>(3, 3) = state.pose_cov.block<3, 3>(0, 0); // ori-ori
+
+    // 1b. Transform Pose3 local tangent covariance (body frame) into header.frame_id ("global")
+    Eigen::Matrix<double, 6, 6> Adj_R = Eigen::Matrix<double, 6, 6>::Zero();
+    Adj_R.block<3, 3>(0, 0) = R_BtoW;
+    Adj_R.block<3, 3>(3, 3) = R_BtoW;
+    Eigen::Matrix<double, 6, 6> ros_pose_cov = Adj_R * cov_body * Adj_R.transpose();
+
+    for (int r = 0; r < 6; r++) {
+      for (int c = 0; c < 6; c++) {
+        odom_msg.pose.covariance[6 * r + c] = ros_pose_cov(r, c);
+      }
+    }
+
+    // 1c. Rotate GTSAM world-frame velocity into child_frame_id ("imu")
+    gtsam::Vector3 v_body = R_WtoB * state.navstate.velocity();
+    odom_msg.twist.twist.linear.x = v_body.x();
+    odom_msg.twist.twist.linear.y = v_body.y();
+    odom_msg.twist.twist.linear.z = v_body.z();
+
+    // 1d. Rotate world-frame velocity covariance into child_frame_id ("imu"): R_WtoB * Cov_vW * R_WtoB^T
+    Eigen::Matrix3d vel_cov_body = R_WtoB * state.vel_cov * R_BtoW;
+    Eigen::Matrix<double, 6, 6> ros_twist_cov = Eigen::Matrix<double, 6, 6>::Zero();
+    ros_twist_cov.block<3, 3>(0, 0) = vel_cov_body;
+
+    for (int r = 0; r < 6; r++) {
+      for (int c = 0; c < 6; c++) {
+        odom_msg.twist.covariance[6 * r + c] = ros_twist_cov(r, c);
+      }
+    }
+
+    pub_odom_gtsam->publish(odom_msg);
+  }
+
+  // 2. Publish active poses in the fixed-lag graph as nav_msgs::msg::Path
+  if (sub_path) {
+    std::vector<ov_gtsam_backend::TimedPose> active_traj = backend->getActiveTrajectory();
+    if (active_traj.empty()) {
+      return;
+    }
+
+    nav_msgs::msg::Path path_msg;
+    path_msg.header.stamp = _node->now();
+    path_msg.header.frame_id = "global";
+    path_msg.poses.reserve(active_traj.size());
+
+    for (const auto &item : active_traj) {
+      geometry_msgs::msg::PoseStamped pose_stamped;
+      pose_stamped.header.stamp = ROSVisualizerHelper::get_time_from_seconds(item.timestamp);
+      pose_stamped.header.frame_id = "global";
+
+      const auto &t = item.pose.translation();
+      const auto q = item.pose.rotation().toQuaternion();
+
+      pose_stamped.pose.position.x = t.x();
+      pose_stamped.pose.position.y = t.y();
+      pose_stamped.pose.position.z = t.z();
+      pose_stamped.pose.orientation.w = q.w();
+      pose_stamped.pose.orientation.x = q.x();
+      pose_stamped.pose.orientation.y = q.y();
+      pose_stamped.pose.orientation.z = q.z();
+
+      path_msg.poses.push_back(std::move(pose_stamped));
+    }
+
+    pub_path_gtsam->publish(path_msg);
+  }
+
+  // 3. Publish NavSatFix estimate
+  if(sub_fix){
+
+    if (!gps_datum_set) {
+      return;
+    }
+
+    // Retrieve GPS lever arm (assumed fixed here)
+    auto p_ANTinI = _app->get_params().backend.gps_body_P_antenna;
+    const auto enu_est = backend->getLatestEnuEstimate(p_ANTinI);
+    if (!enu_est.valid || !enu_est.pos_enu.allFinite()) {
+      return;
+    }
+
+    const Eigen::Vector3d lla = ov_core::gps::enu2lla(
+        enu_est.pos_enu, gps_datum_lat, gps_datum_lon, gps_datum_alt);
+
+    sensor_msgs::msg::NavSatFix msg;
+    msg.header.stamp = rclcpp::Time(static_cast<int64_t>(std::llround(enu_est.timestamp * 1e9)));
+    msg.header.frame_id = "gps";
+
+    msg.status.status = sensor_msgs::msg::NavSatStatus::STATUS_FIX;
+    msg.status.service = sensor_msgs::msg::NavSatStatus::SERVICE_GPS;
+
+    msg.latitude = lla(0);
+    msg.longitude = lla(1);
+    msg.altitude = lla(2);
+
+    // NavSatFix::position_covariance is 3x3 ENU in row-major order [m^2]
+    if (enu_est.cov_enu.allFinite() && enu_est.cov_enu.norm() > 0.0) {
+      for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+          msg.position_covariance[3 * r + c] = enu_est.cov_enu(r, c);
+        }
+      }
+      msg.position_covariance_type = sensor_msgs::msg::NavSatFix::COVARIANCE_TYPE_KNOWN;
+    } else {
+      msg.position_covariance.fill(0.0);
+      msg.position_covariance_type = sensor_msgs::msg::NavSatFix::COVARIANCE_TYPE_UNKNOWN;
+    }
+
+    pub_gtsam_navsat->publish(msg);
+  }
+
+  // 4. Publish graph markers
+  if (gtsam_graph_viz_) {
+    gtsam_graph_viz_->publish(backend->graphInspector());
+  }
 }
 
 void ROS2Visualizer::publish_images() {

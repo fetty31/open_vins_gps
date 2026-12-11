@@ -45,6 +45,8 @@
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <tf2_ros/transform_broadcaster.h>
 
+#include "ros/GTSAMGraphVisualizer.h"
+
 #include <atomic>
 #include <fstream>
 #include <memory>
@@ -145,6 +147,9 @@ protected:
   /// Publish loop-closure information of current pose and active track information
   void publish_loopclosure_information();
 
+  // Publish GTSAM backend data
+  void publish_gtsam_backend();
+
   /// Global node handler
   std::shared_ptr<rclcpp::Node> _node;
 
@@ -188,6 +193,12 @@ protected:
   /// the equivalent race is live under AsyncSpinner.
   std::mutex poses_enu_mtx;
   std::vector<geometry_msgs::msg::PoseStamped> poses_enu;
+
+  // GTSAM backend
+  rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pub_odom_gtsam;
+  rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pub_path_gtsam;
+  rclcpp::Publisher<sensor_msgs::msg::NavSatFix>::SharedPtr pub_gtsam_navsat;
+  std::unique_ptr<GTSAMGraphVisualizer> gtsam_graph_viz_;
 
   // Groundtruth infomation
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pub_pathgt;

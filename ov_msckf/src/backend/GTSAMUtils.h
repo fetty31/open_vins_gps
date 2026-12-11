@@ -274,6 +274,44 @@ public:
 
         return gtsam::noiseModel::Gaussian::Covariance(cov_sym);
     }
+
+    /**
+     * @brief Convert an Eigen 3x3 covariance matrix to a gtsam::noiseModel::Gaussian 
+     *  with eigenvalue clamping
+     */
+    static inline gtsam::noiseModel::Gaussian::shared_ptr toGtsamNoiseModelEigClamp(const Eigen::Matrix3d& cov_3x3,
+                                                                                    double min_var = 1e-6) {
+        Eigen::Matrix3d cov_sym = 0.5 * (cov_3x3 + cov_3x3.transpose());
+        Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es(cov_sym);
+        Eigen::Vector3d evals = es.eigenvalues().cwiseMax(min_var);
+        Eigen::Matrix3d cov_pd = es.eigenvectors() * evals.asDiagonal() * es.eigenvectors().transpose();
+        cov_pd = 0.5 * (cov_pd + cov_pd.transpose());
+        return gtsam::noiseModel::Gaussian::Covariance(cov_pd);
+    }
+
+    /**
+     * @brief Convert an Eigen 6x6 covariance matrix to a gtsam::noiseModel::Gaussian 
+     *  with eigenvalue clamping
+     */
+    static inline gtsam::noiseModel::Gaussian::shared_ptr toGtsamNoiseModelEigClamp(const Eigen::Matrix<double, 6, 6>& cov_6x6,
+                                                                                    double min_rot_var = 1e-8,
+                                                                                    double min_pos_var = 1e-6) {
+        Eigen::Matrix<double, 6, 6> cov_sym = 0.5 * (cov_6x6 + cov_6x6.transpose());
+
+        Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>> es(cov_sym);
+        Eigen::Matrix<double, 6, 1> evals = es.eigenvalues();
+        for (int i = 0; i < 3; ++i) {
+            evals(i) = std::max(evals(i), min_rot_var);
+        }
+        for (int i = 3; i < 6; ++i) {
+            evals(i) = std::max(evals(i), min_pos_var);
+        }
+
+        Eigen::Matrix<double, 6, 6> cov_pd = es.eigenvectors() * evals.asDiagonal() * es.eigenvectors().transpose();
+        cov_pd = 0.5 * (cov_pd + cov_pd.transpose());
+
+        return gtsam::noiseModel::Gaussian::Covariance(cov_pd);
+    }
 };
 
 } // namespace ov_gtsam_backend

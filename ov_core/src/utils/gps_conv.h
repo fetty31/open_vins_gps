@@ -112,6 +112,54 @@ inline Eigen::Vector3d lla2enu(double lat_deg, double lon_deg, double alt_m, dou
   return ecef2enu(ecef, ecef0, lat0_deg, lon0_deg);
 }
 
+/**
+ * @brief Convert ECEF (meters) to geodetic WGS84 LLA (deg, deg, m) using Bowring's closed-form method
+ */
+inline Eigen::Vector3d ecef2lla(const Eigen::Vector3d &ecef) {
+  constexpr double ep2 = (WGS84::A * WGS84::A - WGS84::B * WGS84::B) / (WGS84::B * WGS84::B);
+  const double x = ecef(0);
+  const double y = ecef(1);
+  const double z = ecef(2);
+
+  const double p = std::hypot(x, y);
+  const double lon = std::atan2(y, x);
+
+  // Handle poles cleanly
+  if (p < 1e-12) {
+    const double lat_deg = (z >= 0.0) ? 90.0 : -90.0;
+    const double alt_m = std::abs(z) - WGS84::B;
+    return Eigen::Vector3d(lat_deg, lon * 180.0 / M_PI, alt_m);
+  }
+
+  const double theta = std::atan2(z * WGS84::A, p * WGS84::B);
+  const double sintheta = std::sin(theta);
+  const double costheta = std::cos(theta);
+
+  const double lat = std::atan2(z + ep2 * WGS84::B * sintheta * sintheta * sintheta,
+                                p - WGS84::E2 * WGS84::A * costheta * costheta * costheta);
+  const double sinlat = std::sin(lat);
+  const double N = WGS84::A / std::sqrt(1.0 - WGS84::E2 * sinlat * sinlat);
+  const double alt_m = p / std::cos(lat) - N;
+
+  return Eigen::Vector3d(lat * 180.0 / M_PI, lon * 180.0 / M_PI, alt_m);
+}
+
+/**
+ * @brief Convert local ENU (meters) back to ECEF (meters) given the datum origin
+ */
+inline Eigen::Vector3d enu2ecef(const Eigen::Vector3d &enu, const Eigen::Vector3d &ecef0, double lat0_deg, double lon0_deg) {
+  return ecef0 + ecef2enu_rot(lat0_deg, lon0_deg).transpose() * enu;
+}
+
+/**
+ * @brief Convert local ENU (meters) directly back to geodetic WGS84 LLA (deg, deg, m)
+ */
+inline Eigen::Vector3d enu2lla(const Eigen::Vector3d &enu, double lat0_deg, double lon0_deg, double alt0_m) {
+  const Eigen::Vector3d ecef0 = lla2ecef(lat0_deg, lon0_deg, alt0_m);
+  const Eigen::Vector3d ecef = enu2ecef(enu, ecef0, lat0_deg, lon0_deg);
+  return ecef2lla(ecef);
+}
+
 } // namespace gps
 } // namespace ov_core
 

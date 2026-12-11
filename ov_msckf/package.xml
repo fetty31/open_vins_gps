@@ -44,6 +44,7 @@
     <depend condition="$ROS_VERSION == 2">std_msgs</depend>
     <depend condition="$ROS_VERSION == 2">geometry_msgs</depend>
     <depend condition="$ROS_VERSION == 2">sensor_msgs</depend>
+    <depend condition="$ROS_VERSION == 2">visualization_msgs</depend>
     <depend condition="$ROS_VERSION == 2">nav_msgs</depend>
     <depend condition="$ROS_VERSION == 2">cv_bridge</depend>
     <depend condition="$ROS_VERSION == 2">image_transport</depend>

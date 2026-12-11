@@ -27,19 +27,43 @@
 #include "utils/colors.h"
 
 #include "backend/GTSAMUtils.h"
+#include "backend/GTSAMBackendFixedLagOptions.h"
+#include "backend/GPSENUAligner.h"
+#include "backend/GTSAMGraphInspector.h"
 
 namespace ov_gtsam_backend {
 
 struct BackendState {
-    double timestamp;
+    double timestamp = -1.0;
     gtsam::NavState navstate;
     gtsam::imuBias::ConstantBias bias;
-    size_t numStates;
+    Eigen::Matrix<double, 6, 6> pose_cov = Eigen::Matrix<double, 6, 6>::Zero(); // GTSAM order: [rot, trans]
+    Eigen::Matrix3d vel_cov = Eigen::Matrix3d::Zero();                          // World-frame velocity cov
+    size_t numStates = 0;
+};
+
+struct TimedPose {
+    double timestamp;
+    gtsam::Pose3 pose;
+};
+
+struct PendingGps {
+    double timestamp = 0.0;
+    Eigen::Vector3d meas_ENU = Eigen::Vector3d::Zero();
+    Eigen::Matrix3d cov_ENU = Eigen::Matrix3d::Identity();
+    std::optional<gtsam::Point3> body_P_antenna = std::nullopt;
+};
+
+struct EnuEstimate {
+    bool valid = false;
+    double timestamp = 0.0;
+    Eigen::Vector3d pos_enu = Eigen::Vector3d::Zero();
+    Eigen::Matrix3d cov_enu = Eigen::Matrix3d::Identity();
 };
 
 class GTSAMBackendFixedLag {
 public:
-    GTSAMBackendFixedLag(double lag_seconds);
+    GTSAMBackendFixedLag(const BackendOptions& config);
     
     ~GTSAMBackendFixedLag() = default;
 
@@ -52,6 +76,22 @@ public:
                     const gtsam::Pose3& initial_pose, 
                     const gtsam::Vector3& initial_vel, 
                     const gtsam::imuBias::ConstantBias& initial_bias);
+
+    void initialize(double timestamp,
+                    const gtsam::Pose3& initial_pose,
+                    const gtsam::Vector3& initial_vel,
+                    const gtsam::imuBias::ConstantBias& initial_bias,
+                    const Eigen::Matrix<double, 6, 6>& initial_pose_cov,
+                    const Eigen::Matrix3d& initial_vel_cov,
+                    const Eigen::Matrix<double, 6, 6>& initial_bias_cov);
+
+    void initializeWithNoise(double timestamp, 
+                            const gtsam::Pose3& initial_pose, 
+                            const gtsam::Vector3& initial_vel, 
+                            const gtsam::imuBias::ConstantBias& initial_bias,
+                            const gtsam::noiseModel::Gaussian::shared_ptr& init_pose_noise,
+                            const gtsam::noiseModel::Gaussian::shared_ptr& init_vel_noise,
+                            const gtsam::noiseModel::Gaussian::shared_ptr& init_bias_noise);
 
     void processImu(double timestamp, 
                     const gtsam::Vector3& acc, 
@@ -68,27 +108,63 @@ public:
 
     bool processGps(double timestamp, 
                     const gtsam::Point3& gps_position, 
-                    const gtsam::Point3& body_P_antenna, 
-                    double max_time_diff = 0.1);
+                    const gtsam::Point3& body_P_antenna);
 
     bool processGps(double timestamp, 
-                    const gtsam::Point3& gps_position, 
-                    double max_time_diff = 0.1);
+                    const gtsam::Point3& gps_position);
+
+    // Overload accepting per-fix 3x3 ENU covariance (e.g. from NavSatFix::position_covariance)
+    bool processGps(double timestamp,
+                    const Eigen::Vector3d& gps_position_enu,
+                    const Eigen::Matrix3d& cov_enu,
+                    const std::optional<gtsam::Point3>& body_P_antenna = std::nullopt);
 
     gtsam::NavState getCurrentNavState() const;
     gtsam::imuBias::ConstantBias getCurrentBias() const;
     size_t getNumStates() const;
     BackendState getBackendState() const;
+    GTSAMGraphInspector& graphInspector() { return graph_inspector_; }
+
+    bool isInitialized() const { return is_initialized_.load(std::memory_order_acquire); }
+
+    void updateConfig(const BackendOptions& config);
+
+    bool isGpsAligned() const;
+    GpsEnuAligner::Result getGpsAlignment() const;
+
+    std::vector<TimedPose> getActiveTrajectory() const;
+
+    EnuEstimate getLatestEnuEstimate(const Eigen::Vector3d& p_ANTinI = Eigen::Vector3d::Zero()) const;
 
 private:
     void setupNoiseModels();
-    void pruneExpiredKeyframeLookups();
+
+    void pruneMarginalizedKeyframes(const gtsam::Values& estimate);
+
     bool syncWithKeyframe(double timestamp, double max_time_diff, gtsam::Key& target_key);
 
-    mutable std::mutex mtx_;
+    void drainGpsQueueLocked(double current_kf_timestamp,
+                           const gtsam::Values& estimate);
 
+    bool interpolatePoseInWindow(double timestamp,
+                               const gtsam::Values& estimate,
+                               gtsam::Pose3& T_out) const;
+
+    BackendOptions config_;
     double lag_;
-    bool is_initialized_;
+
+    std::atomic<bool> is_initialized_{false};
+
+    // Fine-grained mutexes:
+    // Lock order (when both are needed): graph_mtx_ FIRST, then imu_mtx_
+    mutable std::mutex graph_mtx_;
+    mutable std::mutex imu_mtx_;
+
+    // Cached outputs 
+    mutable std::mutex cache_mtx_;
+
+    BackendState cached_state_;
+    std::vector<TimedPose> cached_trajectory_;
 
     double current_timestamp_;
     double last_imu_timestamp_;
@@ -116,7 +192,14 @@ private:
 
     // Sliding Window Tracking
     std::deque<std::pair<size_t, double>> active_keyframe_timestamps_;
-    std::unordered_map<double, size_t> timestamp_to_kf_id_;
+
+    // GPS handling
+    GpsEnuAligner gps_aligner_;
+    std::deque<PendingGps> gps_queue_;
+
+    // Visualization
+    //   (e.g., capture every 5 keyframes, disabled until RViz subscribes):
+    GTSAMGraphInspector graph_inspector_{5, false};
 };
 
 } // namespace ov_gtsam_backend

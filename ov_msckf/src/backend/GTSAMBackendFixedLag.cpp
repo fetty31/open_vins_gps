@@ -3,108 +3,136 @@
 
 using namespace ov_gtsam_backend;
 
-GTSAMBackendFixedLag::GTSAMBackendFixedLag(double lag_seconds)
-    : lag_(lag_seconds), 
-      is_initialized_(false), 
-      last_imu_timestamp_(-1.0), 
+GTSAMBackendFixedLag::GTSAMBackendFixedLag(const BackendOptions& config)
+    : config_(config),
+      lag_(config.lag_seconds),
+      is_initialized_(false),
+      last_imu_timestamp_(-1.0),
       keyframe_counter_(0) {
 
-    // iSAM2 configuration for IncrementalFixedLagSmoother
     gtsam::ISAM2Params isam_params;
-    isam_params.relinearizeThreshold = 0.01;  // Default 0.1 is too coarse for IMU + Pose3
-    isam_params.relinearizeSkip = 1;          // Relinearize every step (critical for fixed-lag IMU)
-    isam_params.enableRelinearization = true;
-    isam_params.evaluateNonlinearError = false;
-    isam_params.factorization = gtsam::ISAM2Params::QR; // QR is much more numerically stable than CHOLESKY for IMU marginalization!
-    isam_params.findUnusedFactorSlots = true; // Required by IncrementalFixedLagSmoother
+    isam_params.relinearizeThreshold = config_.isam2_relinearize_threshold;
+    isam_params.relinearizeSkip = config_.isam2_relinearize_skip;
+    isam_params.enableRelinearization = config_.isam2_enable_relinearization;
+    isam_params.evaluateNonlinearError = config_.isam2_evaluate_nonlinear_error;
+    isam_params.factorization = config_.isam2_factorization;
+    isam_params.findUnusedFactorSlots = config_.isam2_find_unused_factor_slots;
 
     smoother_ = gtsam::IncrementalFixedLagSmoother(lag_, isam_params);
 
-    // Preintegration configuration: MakeSharedU(9.81) for Z-Up (ENU) world frame
-    imu_params_ = gtsam::PreintegratedCombinedMeasurements::Params::MakeSharedU(9.81);
-    
-    imu_params_->accelerometerCovariance = gtsam::Matrix33::Identity() * 1e-3;
-    imu_params_->gyroscopeCovariance     = gtsam::Matrix33::Identity() * 1e-4;
-    imu_params_->integrationCovariance   = gtsam::Matrix33::Identity() * 1e-8;
-    imu_params_->biasAccCovariance       = gtsam::Matrix33::Identity() * 1e-5;
-    imu_params_->biasOmegaCovariance     = gtsam::Matrix33::Identity() * 1e-5;
+    imu_params_ = gtsam::PreintegratedCombinedMeasurements::Params::MakeSharedU(config_.imu_gravity);
+    imu_params_->accelerometerCovariance = gtsam::Matrix33::Identity() * config_.imu_acc_covariance;
+    imu_params_->gyroscopeCovariance     = gtsam::Matrix33::Identity() * config_.imu_gyro_covariance;
+    imu_params_->integrationCovariance   = gtsam::Matrix33::Identity() * config_.imu_integration_covariance;
+    imu_params_->biasAccCovariance       = gtsam::Matrix33::Identity() * config_.imu_bias_acc_covariance;
+    imu_params_->biasOmegaCovariance     = gtsam::Matrix33::Identity() * config_.imu_bias_gyro_covariance;
 
     setupNoiseModels();
 }
 
 void GTSAMBackendFixedLag::setupNoiseModels() {
-    // Initial priors
-    pose_noise_ = gtsam::noiseModel::Diagonal::Sigmas(
-        (gtsam::Vector(6) << 0.01, 0.01, 0.01, 0.05, 0.05, 0.05).finished());
-    vel_noise_  = gtsam::noiseModel::Diagonal::Sigmas(gtsam::Vector3(0.1, 0.1, 0.1));
-    bias_noise_ = gtsam::noiseModel::Diagonal::Sigmas(
-        (gtsam::Vector(6) << 1e-3, 1e-3, 1e-3, 1e-4, 1e-4, 1e-4).finished());
+    pose_noise_ = gtsam::noiseModel::Diagonal::Sigmas(gtsam::Vector(config_.prior_pose_sigmas));
+    vel_noise_  = gtsam::noiseModel::Diagonal::Sigmas(gtsam::Vector3(config_.prior_vel_sigmas));
+    bias_noise_ = gtsam::noiseModel::Diagonal::Sigmas(gtsam::Vector(config_.prior_bias_sigmas));
 
-    // Relative VIO transform noise model: 0.02m trans, ~0.5 deg rot
-    rel_pose_noise_ = gtsam::noiseModel::Diagonal::Sigmas(
-        (gtsam::Vector(6) << 0.01, 0.01, 0.01, 0.02, 0.02, 0.02).finished());
-
-    // GPS noise
-    gps_noise_ = gtsam::noiseModel::Diagonal::Sigmas(gtsam::Vector3(0.5, 0.5, 1.0));
+    rel_pose_noise_ = gtsam::noiseModel::Diagonal::Sigmas(gtsam::Vector(config_.rel_pose_sigmas));
+    gps_noise_      = gtsam::noiseModel::Diagonal::Sigmas(gtsam::Vector3(config_.gps_sigmas));
 }
 
-void GTSAMBackendFixedLag::initialize(double timestamp, 
-                                      const gtsam::Pose3& initial_pose, 
-                                      const gtsam::Vector3& initial_vel, 
-                                      const gtsam::imuBias::ConstantBias& initial_bias) {
-
-    std::lock_guard<std::mutex> lck(mtx_);
+void GTSAMBackendFixedLag::initializeWithNoise(double timestamp, 
+                                            const gtsam::Pose3& initial_pose, 
+                                            const gtsam::Vector3& initial_vel, 
+                                            const gtsam::imuBias::ConstantBias& initial_bias,
+                                            const gtsam::noiseModel::Gaussian::shared_ptr& pose_noise,
+                                            const gtsam::noiseModel::Gaussian::shared_ptr& vel_noise,
+                                            const gtsam::noiseModel::Gaussian::shared_ptr& bias_noise)
+{
+    std::scoped_lock lck(graph_mtx_, imu_mtx_);
 
     current_timestamp_  = timestamp;
     last_imu_timestamp_ = timestamp;
     keyframe_counter_   = 0;
 
     active_keyframe_timestamps_.clear();
-    timestamp_to_kf_id_.clear();
 
-    // Preintegrator initialization with initial bias
     accumulated_imu_ = std::make_unique<gtsam::PreintegratedCombinedMeasurements>(imu_params_, initial_bias);
 
-    // Initial Prior Factors
-    new_factors_.addPrior(X(0), initial_pose, pose_noise_);
-    new_factors_.addPrior(V(0), initial_vel, vel_noise_);
-    new_factors_.addPrior(B(0), initial_bias, bias_noise_);
+    new_factors_.resize(0);
+    new_values_.clear();
+    new_timestamps_.clear();
 
-    // Initial Values
+    new_factors_.addPrior(X(0), initial_pose, pose_noise);
+    new_factors_.addPrior(V(0), initial_vel, vel_noise);
+    new_factors_.addPrior(B(0), initial_bias, bias_noise);
+
     new_values_.insert(X(0), initial_pose);
     new_values_.insert(V(0), initial_vel);
     new_values_.insert(B(0), initial_bias);
 
-    // Initial Timestamps
     new_timestamps_[X(0)] = timestamp;
     new_timestamps_[V(0)] = timestamp;
     new_timestamps_[B(0)] = timestamp;
 
-    // Active keyframe window tracking
     active_keyframe_timestamps_.push_back({0, timestamp});
-    timestamp_to_kf_id_[timestamp] = 0;
-
-    // Update last kf pose
     last_keyframe_pose_ = initial_pose;
 
-    // Smoother update
     smoother_.update(new_factors_, new_values_, new_timestamps_);
 
     new_factors_.resize(0);
     new_values_.clear();
     new_timestamps_.clear();
 
-    is_initialized_ = true;
+    // Populate read-only cache
+    {
+        std::lock_guard<std::mutex> cache_lck(cache_mtx_);
+        cached_state_.timestamp  = timestamp;
+        cached_state_.navstate   = gtsam::NavState(initial_pose, initial_vel);
+        cached_state_.bias       = initial_bias;
+        cached_trajectory_ = {{timestamp, initial_pose}};
+    }
+
+    // GPS reset
+    gps_aligner_.reset(); 
+    gps_queue_.clear();
+
+    is_initialized_.store(true, std::memory_order_release);
+
     PRINT_INFO(GREEN "[GTSAM] Backend initialized at t=%.9f\n" RESET, timestamp);
 }
 
+void GTSAMBackendFixedLag::initialize(double timestamp,
+                                      const gtsam::Pose3& initial_pose,
+                                      const gtsam::Vector3& initial_vel,
+                                      const gtsam::imuBias::ConstantBias& initial_bias) {
+    initializeWithNoise(timestamp, initial_pose, initial_vel, initial_bias,
+                        pose_noise_, vel_noise_, bias_noise_);
+}
+
+void GTSAMBackendFixedLag::initialize(double timestamp,
+                                    const gtsam::Pose3& initial_pose,
+                                    const gtsam::Vector3& initial_vel,
+                                    const gtsam::imuBias::ConstantBias& initial_bias,
+                                    const Eigen::Matrix<double, 6, 6>& initial_pose_cov,
+                                    const Eigen::Matrix3d& initial_vel_cov,
+                                    const Eigen::Matrix<double, 6, 6>& initial_bias_cov) 
+{
+    auto init_pose_noise = GTSAMUtils::toGtsamNoiseModelEigClamp(initial_pose_cov);
+    auto init_vel_noise  = GTSAMUtils::toGtsamNoiseModelEigClamp(initial_vel_cov);
+    auto init_bias_noise = GTSAMUtils::toGtsamNoiseModelEigClamp(initial_bias_cov, 1e-10, 1e-10);
+
+    initializeWithNoise(timestamp, initial_pose, initial_vel, initial_bias,
+                            init_pose_noise, init_vel_noise, init_bias_noise);
+}
+
 void GTSAMBackendFixedLag::processImu(double timestamp, const gtsam::Vector3& acc, const gtsam::Vector3& gyro) {
-
-    std::lock_guard<std::mutex> lck(mtx_);
-
-    if (!is_initialized_) {
+    // Lock-free early exit before initialization
+    if (!is_initialized_.load(std::memory_order_acquire)) {
+        PRINT_DEBUG(YELLOW "[GTSAM WARNING] Backend not initialized. Skipping IMU preintegration.\n" RESET);
         return;
     }
+
+    // Only locks imu_mtx_ — never blocked by smoother_.update() or ROS publishers
+    std::lock_guard<std::mutex> lck(imu_mtx_);
 
     if (last_imu_timestamp_ < 0.0) {
         last_imu_timestamp_ = timestamp;
@@ -119,255 +147,328 @@ void GTSAMBackendFixedLag::processImu(double timestamp, const gtsam::Vector3& ac
 }
 
 void GTSAMBackendFixedLag::processKeyframe(double timestamp, const gtsam::Pose3& new_pose) {
-    // Extract covariance matrix from the class default noise model and delegate
+    // rel_pose_noise_ is immutable after construction; safe without locking
     Eigen::Matrix<double, 6, 6> default_cov = rel_pose_noise_->covariance();
     processKeyframe(timestamp, new_pose, default_cov);
 }
 
-void GTSAMBackendFixedLag::processKeyframe(double timestamp, 
-                                           const gtsam::Pose3& new_pose, 
+void GTSAMBackendFixedLag::processKeyframe(double timestamp,
+                                           const gtsam::Pose3& new_pose,
                                            const Eigen::Matrix<double, 6, 6>& rel_pose_cov) {
+    using Clock = std::chrono::steady_clock;
+    const auto t_start = Clock::now();
 
-    std::lock_guard<std::mutex> lck(mtx_);
-
-    if (!is_initialized_) {
-        PRINT_DEBUG(RED "[GTSAM WARNING] Backend not initialized. Skipping keyframe update.\n" RESET);
+    if (!is_initialized_.load(std::memory_order_acquire)) {
+        PRINT_DEBUG(YELLOW "[GTSAM WARNING] Backend not initialized. Skipping keyframe update.\n" RESET);
         return;
     }
 
-    if (accumulated_imu_->deltaTij() < 1e-4) {
-        PRINT_DEBUG(RED "[GTSAM WARNING] No IMU measurements integrated. Skipping keyframe update.\n" RESET);
-        return;
-    }
-
-    keyframe_counter_++;
-    size_t prev_k = keyframe_counter_ - 1;
-    size_t curr_k = keyframe_counter_;
-    current_timestamp_ = timestamp;
-
-    // 0. Compute relative pose
-    gtsam::Pose3 prev_pose = last_keyframe_pose_.value();
-    
-    // Relative measurement: T_prev.between(T_curr) -> T_prev^{-1} * T_curr
-    gtsam::Pose3 rel_pose_meas = prev_pose.between(new_pose);
-
-    // 1. Convert OpenVINS relative covariance to GTSAM Noise Model
+    // 1. Covariance -> NoiseModel conversion (unlocked)
     gtsam::noiseModel::Gaussian::shared_ptr dynamic_noise = GTSAMUtils::toGtsamNoiseModel(rel_pose_cov);
 
-    // 2. Add IMU Preintegration Factor
-    gtsam::CombinedImuFactor imu_factor(X(prev_k), V(prev_k), 
-                                        X(curr_k), V(curr_k), 
-                                        B(prev_k), B(curr_k), 
-                                        *accumulated_imu_);
-    new_factors_.add(imu_factor);
+    // 2. IMU snapshot (brief imu_mtx_)
+    gtsam::PreintegratedCombinedMeasurements imu_meas_snapshot;
+    {
+        std::lock_guard<std::mutex> imu_lck(imu_mtx_);
+        if (accumulated_imu_->deltaTij() < config_.imu_min_integration_dt) {
+            PRINT_DEBUG(YELLOW "[GTSAM WARNING] No IMU measurements integrated. Skipping keyframe update.\n" RESET);
+            return;
+        }
+        imu_meas_snapshot = *accumulated_imu_;
+        accumulated_imu_->resetIntegration();
+    }
 
-    // 3. Add BetweenFactor with dynamic OpenVINS covariance
-    gtsam::BetweenFactor<gtsam::Pose3> rel_pose_factor(X(prev_k), X(curr_k), rel_pose_meas, dynamic_noise);
-    new_factors_.add(rel_pose_factor);
+    bool dump_debug = false;
+    gtsam::NonlinearFactorGraph debug_graph;
+    gtsam::Values debug_values;
 
-    PRINT_DEBUG(GREEN "[GTSAM] Added IMU & Relative Pose factors (kf %zu -> %zu) at t=%.9f\n" RESET, 
-                prev_k, curr_k, timestamp);
+    double update_ms = 0.0;
+    double estimate_ms = 0.0;
+    size_t window_size = 0;
 
-    // 4. Predict state for initial value insertion
-    const gtsam::Values current_estimate = smoother_.calculateEstimate();
-    gtsam::Pose3 pose_k = current_estimate.at<gtsam::Pose3>(X(prev_k));
+    // 3. Graph update + estimate cache (graph_mtx_)
+    {
+        std::lock_guard<std::mutex> graph_lck(graph_mtx_);
 
-    gtsam::NavState prev_state(pose_k, current_estimate.at<gtsam::Vector3>(V(prev_k)));
-    gtsam::imuBias::ConstantBias prev_bias = current_estimate.at<gtsam::imuBias::ConstantBias>(B(prev_k));
-    
-    gtsam::NavState predicted_state = accumulated_imu_->predict(prev_state, prev_bias);
+        keyframe_counter_++;
+        size_t prev_k = keyframe_counter_ - 1;
+        size_t curr_k = keyframe_counter_;
+        current_timestamp_ = timestamp;
 
-    new_values_.insert(X(curr_k), predicted_state.pose());
-    new_values_.insert(V(curr_k), predicted_state.velocity());
-    new_values_.insert(B(curr_k), prev_bias);
+        gtsam::Pose3 prev_pose = last_keyframe_pose_.value();
+        gtsam::Pose3 rel_pose_meas = prev_pose.between(new_pose);
 
-    new_timestamps_[X(curr_k)] = timestamp;
-    new_timestamps_[V(curr_k)] = timestamp;
-    new_timestamps_[B(curr_k)] = timestamp;
+        new_factors_.add(gtsam::CombinedImuFactor(X(prev_k), V(prev_k),
+                                                  X(curr_k), V(curr_k),
+                                                  B(prev_k), B(curr_k),
+                                                  imu_meas_snapshot));
+        new_factors_.add(gtsam::BetweenFactor<gtsam::Pose3>(X(prev_k), X(curr_k), rel_pose_meas, dynamic_noise));
 
-    // 5. Update sliding window lookup maps
-    active_keyframe_timestamps_.push_back({curr_k, timestamp});
-    timestamp_to_kf_id_[timestamp] = curr_k;
+        gtsam::Pose3 pose_k = smoother_.calculateEstimate<gtsam::Pose3>(X(prev_k));
+        gtsam::Vector3 vel_k = smoother_.calculateEstimate<gtsam::Vector3>(V(prev_k));
+        gtsam::imuBias::ConstantBias prev_bias = smoother_.calculateEstimate<gtsam::imuBias::ConstantBias>(B(prev_k));
 
-    pruneExpiredKeyframeLookups();
+        gtsam::NavState prev_state(pose_k, vel_k);
+        gtsam::NavState predicted_state = imu_meas_snapshot.predict(prev_state, prev_bias);
 
-    // debug
-    gtsam::Pose3 odom_delta = prev_pose.between(new_pose);
-    gtsam::Pose3 imu_delta  = pose_k.between(predicted_state.pose());
-    PRINT_DEBUG("Odom dt=%.4f | odom_dp=[%.4f %.4f %.4f] | imu_dp=[%.4f %.4f %.4f] | pred_v=[%.3f %.3f %.3f]\n",
-                accumulated_imu_->deltaTij(),
-                odom_delta.x(), odom_delta.y(), odom_delta.z(),
-                imu_delta.x(), imu_delta.y(), imu_delta.z(),
-                predicted_state.velocity().x(), predicted_state.velocity().y(), predicted_state.velocity().z());
+        new_values_.insert(X(curr_k), predicted_state.pose());
+        new_values_.insert(V(curr_k), predicted_state.velocity());
+        new_values_.insert(B(curr_k), prev_bias);
 
-    // 6. Update Smoother
-    try {
-        smoother_.update(new_factors_, new_values_, new_timestamps_);
-    } catch (const gtsam::IndeterminantLinearSystemException& e) { // Note: GTSAM spells it IndeterminantLinearSystemException
-        gtsam::Key faulty_key = e.nearbyVariable();
-        gtsam::Symbol sym(faulty_key);
+        new_timestamps_[X(curr_k)] = timestamp;
+        new_timestamps_[V(curr_k)] = timestamp;
+        new_timestamps_[B(curr_k)] = timestamp;
 
-        PRINT_ERROR(RED "[GTSAM FATAL] Indeterminant system exception triggered!\n" RESET);
-        std::cerr << "Faulty Key Index: " << faulty_key << " (" << sym.chr() << sym.index() << ")" << std::endl;
-        new_factors_.print("Factors causing failure:\n");
-        new_values_.print("Values causing failure:\n");
+        active_keyframe_timestamps_.push_back({curr_k, timestamp});
 
-        // 1. Ensure the target directory exists
-        std::filesystem::create_directories("/tmp/open_vins_gps");
+        try {
+            const auto t_upd_0 = Clock::now();
+            smoother_.update(new_factors_, new_values_, new_timestamps_);
+            const auto t_upd_1 = Clock::now();
+            update_ms = std::chrono::duration<double, std::milli>(t_upd_1 - t_upd_0).count();
+        } catch (const gtsam::IndeterminantLinearSystemException& e) {
+            gtsam::Key faulty_key = e.nearbyVariable();
+            gtsam::Symbol sym(faulty_key);
 
-        // 2. Combine existing linearization point + new_values_ without triggering a re-solve
-        gtsam::Values combined_values = smoother_.getLinearizationPoint();
-        for (const auto& kv : new_values_) {
-            if (!combined_values.exists(kv.key)) {
-                combined_values.insert(kv.key, kv.value);
+            PRINT_ERROR(RED "[GTSAM FATAL] Indeterminant system exception triggered!\n" RESET);
+            std::cerr << "Faulty Key Index: " << faulty_key << " (" << sym.chr() << sym.index() << ")" << std::endl;
+            new_factors_.print("Factors causing failure:\n");
+            new_values_.print("Values causing failure:\n");
+
+            if (config_.debug_dump_graph_on_exception) {
+                dump_debug = true;
+                debug_values = smoother_.getLinearizationPoint();
+                for (const auto& kv : new_values_) {
+                    if (!debug_values.exists(kv.key)) {
+                        debug_values.insert(kv.key, kv.value);
+                    }
+                }
+                debug_graph = smoother_.getFactors();
+                debug_graph.push_back(new_factors_);
+            }
+
+            if (!dump_debug) {
+                throw;
             }
         }
 
-        // 3. Save graph safely
-        gtsam::NonlinearFactorGraph full_graph = smoother_.getFactors();
-        full_graph.push_back(new_factors_);
-        full_graph.saveGraph("/tmp/open_vins_gps/debug_graph.dot", combined_values);
+        if (!dump_debug) {
+            new_factors_.resize(0);
+            new_values_.clear();
+            new_timestamps_.clear();
+            last_keyframe_pose_ = new_pose;
 
-        PRINT_ERROR(YELLOW "[GTSAM FATAL] graph saved in /tmp/open_vins_gps/debug_graph.dot!\n" RESET);
-        throw;
+            const auto t_est_0 = Clock::now();
+            const gtsam::Values estimate = smoother_.calculateEstimate();
+            pruneMarginalizedKeyframes(estimate);
+            const auto t_est_1 = Clock::now();
+            estimate_ms = std::chrono::duration<double, std::milli>(t_est_1 - t_est_0).count();
+
+            // Capture graph for visualization purposes
+            graph_inspector_.maybeCapture(timestamp, smoother_, estimate, active_keyframe_timestamps_);
+
+            // Drain buffered GPS fixes: 
+            //      1. feeds GpsEnuAligner until aligned
+            //      2. stages aligned GPSFactor(Arm) into new_factors_
+            drainGpsQueueLocked(timestamp, estimate);
+
+            window_size = active_keyframe_timestamps_.size();
+
+            gtsam::NavState latest_nav(estimate.at<gtsam::Pose3>(X(curr_k)),
+                                       estimate.at<gtsam::Vector3>(V(curr_k)));
+            gtsam::imuBias::ConstantBias latest_bias = estimate.at<gtsam::imuBias::ConstantBias>(B(curr_k));
+
+            std::vector<TimedPose> traj;
+            traj.reserve(window_size);
+            for (const auto& [kf_id, kf_time] : active_keyframe_timestamps_) {
+                traj.push_back({kf_time, estimate.at<gtsam::Pose3>(X(kf_id))});
+            }
+
+            // Extract marginal covariances for the latest keyframe under graph_mtx_
+            // Note: marginalCovariance() throws if the system is underconstrained at startup, so guard it
+            Eigen::Matrix<double, 6, 6> latest_pose_cov = Eigen::Matrix<double, 6, 6>::Zero();
+            Eigen::Matrix3d latest_vel_cov = Eigen::Matrix3d::Zero();
+            try {
+                latest_pose_cov = smoother_.marginalCovariance(X(curr_k));
+                latest_vel_cov  = smoother_.marginalCovariance(V(curr_k));
+            } catch (const std::exception& e) {
+                PRINT_DEBUG(YELLOW "[GTSAM] Marginal covariance unavailable yet: %s\n" RESET, e.what());
+            }
+
+            {
+                std::lock_guard<std::mutex> cache_lck(cache_mtx_);
+                cached_state_.timestamp = timestamp;
+                cached_state_.navstate = latest_nav;
+                cached_state_.bias = latest_bias;
+                cached_state_.pose_cov = latest_pose_cov;
+                cached_state_.vel_cov = latest_vel_cov;
+                cached_trajectory_ = std::move(traj);
+            }
+
+            {
+                std::lock_guard<std::mutex> imu_lck(imu_mtx_);
+                accumulated_imu_->resetIntegrationAndSetBias(latest_bias);
+            }
+        }
     }
 
-    new_factors_.resize(0);
-    new_values_.clear();
-    new_timestamps_.clear();
-
-    last_keyframe_pose_ = new_pose; // save valid openVINS pose
-
-    // Reset preintegrator for next interval
-    accumulated_imu_->resetIntegrationAndSetBias(prev_bias);
-}
-
-void GTSAMBackendFixedLag::pruneExpiredKeyframeLookups() {
-    double min_valid_timestamp = current_timestamp_ - lag_;
-    while (!active_keyframe_timestamps_.empty() && 
-           active_keyframe_timestamps_.front().second < min_valid_timestamp) {
-        double erased_time = active_keyframe_timestamps_.front().second;
-        timestamp_to_kf_id_.erase(erased_time);
-        active_keyframe_timestamps_.pop_front();
+    // 4. Perform disk I/O outside all locks
+    if (dump_debug) {
+        std::filesystem::create_directories(config_.debug_dump_dir);
+        std::string full_path = config_.debug_dump_dir + "/" + config_.debug_dump_filename;
+        debug_graph.saveGraph(full_path, debug_values);
+        PRINT_ERROR(YELLOW "[GTSAM FATAL] graph saved in %s!\n" RESET, full_path.c_str());
+        throw std::runtime_error("GTSAM IndeterminantLinearSystemException");
     }
+
+    const double total_ms = std::chrono::duration<double, std::milli>(Clock::now() - t_start).count();
+    PRINT_INFO(GREEN "[GTSAM TIME] kf %zu (win=%zu): total=%.2f ms | update=%.2f ms | est=%.2f ms\n" RESET,
+               keyframe_counter_, window_size, total_ms, update_ms, estimate_ms);
 }
 
-bool GTSAMBackendFixedLag::processGps(double timestamp, 
-                                     const gtsam::Point3& gps_position, 
-                                     const gtsam::Point3& body_P_antenna, 
-                                     double max_time_diff) 
-{
-    std::lock_guard<std::mutex> lck(mtx_);
+bool GTSAMBackendFixedLag::processGps(double timestamp,
+                                      const gtsam::Point3& gps_position_enu,
+                                      const gtsam::Point3& body_P_antenna) {
+    return processGps(timestamp,
+                      Eigen::Vector3d(gps_position_enu),
+                      gps_noise_->covariance(),
+                      body_P_antenna);
+}
 
-    if (!is_initialized_ || active_keyframe_timestamps_.empty()) {
+bool GTSAMBackendFixedLag::processGps(double timestamp,
+                                      const gtsam::Point3& gps_position_enu) {
+    return processGps(timestamp,
+                      Eigen::Vector3d(gps_position_enu),
+                      gps_noise_->covariance(),
+                      std::nullopt);
+}
+
+bool GTSAMBackendFixedLag::processGps(double timestamp,
+                                      const Eigen::Vector3d& gps_position_enu,
+                                      const Eigen::Matrix3d& cov_enu,
+                                      const std::optional<gtsam::Point3>& body_P_antenna) {
+    if (!is_initialized_.load(std::memory_order_acquire)) {
+        PRINT_DEBUG(YELLOW "[GTSAM WARNING] Backend not initialized. Skipping GPS update.\n" RESET);
+        return false;
+    }
+    if (!gps_position_enu.allFinite() || !cov_enu.allFinite()) {
         return false;
     }
 
-    gtsam::Key target_key;
-    if(!syncWithKeyframe(timestamp, max_time_diff, target_key))
-    {
-        PRINT_DEBUG(RED "[GTSAM - GPS] Could not find Keyframe matching GPS time.\n" RESET);
+    std::lock_guard<std::mutex> lck(graph_mtx_);
+
+    if (!gps_queue_.empty() && timestamp < gps_queue_.back().timestamp) {
+        PRINT_DEBUG(YELLOW "[GTSAM - GPS] Out-of-order GPS timestamp %.9f < %.9f, ignoring.\n" RESET,
+                    timestamp, gps_queue_.back().timestamp);
         return false;
     }
 
-    // Add factor with lever arm
-    new_factors_.add(gtsam::GPSFactorArm(target_key, gps_position, body_P_antenna, gps_noise_));
-
-    PRINT_DEBUG(BLUE "[GTSAM - GPS] GPS factor added at t=%.9f\n" RESET, 
-                timestamp);
-
+    gps_queue_.push_back({timestamp, gps_position_enu, cov_enu, body_P_antenna});
+    while (gps_queue_.size() > 200) {
+        gps_queue_.pop_front();
+    }
     return true;
 }
 
-bool GTSAMBackendFixedLag::processGps(double timestamp, const gtsam::Point3& gps_position, double max_time_diff) {
-    std::lock_guard<std::mutex> lck(mtx_);
-
-    if (!is_initialized_ || active_keyframe_timestamps_.empty()) {
-        return false;
-    }
-
-    gtsam::Key target_key;
-    if(!syncWithKeyframe(timestamp, max_time_diff, target_key))
-    {
-        PRINT_DEBUG(RED "[GTSAM - GPS] Could not find Keyframe matching GPS time.\n" RESET);
-        return false;
-    }
-
-    // Add factor w/o lever arm
-    new_factors_.add(gtsam::GPSFactor(target_key, gps_position, gps_noise_));
-
-    PRINT_DEBUG(BLUE "[GTSAM - GPS] GPS factor added at t=%.9f\n" RESET, 
-                timestamp);
-
-    return true;
-}
-
-gtsam::NavState GTSAMBackendFixedLag::getCurrentNavState() const {
-    std::lock_guard<std::mutex> lck(mtx_);
-
-    if (!is_initialized_) {
-        return gtsam::NavState();
-    }
-    size_t k = keyframe_counter_;
-    const gtsam::Values estimate = smoother_.calculateEstimate();
-
-    if (!estimate.exists(X(k))) {
-        return gtsam::NavState();
-    }
-
-    return gtsam::NavState(estimate.at<gtsam::Pose3>(X(k)),
-                           estimate.at<gtsam::Vector3>(V(k)));
-}
-
-gtsam::imuBias::ConstantBias GTSAMBackendFixedLag::getCurrentBias() const {
-    std::lock_guard<std::mutex> lck(mtx_);
-
-    if (!is_initialized_) {
-        return gtsam::imuBias::ConstantBias();
-    }
-    const gtsam::Values estimate = smoother_.calculateEstimate();
-    if (!estimate.exists(B(keyframe_counter_))) {
-        return gtsam::imuBias::ConstantBias();
-    }
-
-    return estimate.at<gtsam::imuBias::ConstantBias>(B(keyframe_counter_));
-}
-
-size_t GTSAMBackendFixedLag::getNumStates() const {
-    std::lock_guard<std::mutex> lck(mtx_);
-    return active_keyframe_timestamps_.size();
-}
-
-BackendState GTSAMBackendFixedLag::getBackendState() const {
-    std::lock_guard<std::mutex> lck(mtx_);
-
-    BackendState state;
-    state.timestamp = current_timestamp_;
-    state.navstate  = getCurrentNavState();
-    state.bias      = getCurrentBias();
-    state.numStates = getNumStates();
-
-    return state;
-}
-
-bool GTSAMBackendFixedLag::syncWithKeyframe(double timestamp, double max_time_diff, gtsam::Key& target_key)
+void GTSAMBackendFixedLag::drainGpsQueueLocked(double current_kf_timestamp,
+                                               const gtsam::Values& estimate) 
 {
-    double oldest_window_timestamp = current_timestamp_ - lag_;
-    if (timestamp < oldest_window_timestamp) {
-        PRINT_DEBUG(RED "[GTSAM - GPS] GPS timestamp %.9f is older than fixed-lag window cutoff %.9f\n" RESET,
-                    timestamp, oldest_window_timestamp);
+    if (gps_queue_.empty() || active_keyframe_timestamps_.empty()) {
+        return;
+    }
+
+    const double oldest_kf_time = active_keyframe_timestamps_.front().second;
+    bool added_any_factor = false;
+
+    while (!gps_queue_.empty() && gps_queue_.front().timestamp <= current_kf_timestamp) {
+        PendingGps gps = gps_queue_.front();
+        gps_queue_.pop_front();
+
+        // Discard fixes that slid behind the active fixed-lag window
+        if (gps.timestamp < oldest_kf_time - config_.gps_max_time_diff) {
+            continue;
+        }
+
+        // 1. Stage 1: Solve 4-DoF ENU -> G alignment using interpolated smoother poses
+        if (!gps_aligner_.isAligned()) {
+            gtsam::Pose3 T_interp;
+            if (!interpolatePoseInWindow(gps.timestamp, estimate, T_interp)) {
+                continue;
+            }
+            Eigen::Vector3d p_ant = gps.body_P_antenna.has_value()
+                                        ? Eigen::Vector3d(*gps.body_P_antenna)
+                                        : Eigen::Vector3d::Zero();
+            
+            PRINT_DEBUG(GREEN "[GTSAM - GPS] Adding new GPS measurement to aligner (%d pairs)\n" RESET, gps_aligner_.numPairs());
+
+            if (gps_aligner_.addMeasurement(gps.timestamp, T_interp, p_ant, gps.meas_ENU, gps.cov_ENU)) {
+                const auto& res = gps_aligner_.result();
+                PRINT_INFO(GREEN "[GTSAM - GPS] 4-DoF ENU->G alignment solved! yaw=%.2f deg, t=[%.2f, %.2f, %.2f], rms=%.2f m (%d inliers)\n" RESET,
+                           res.psi * 180.0 / M_PI, res.p_EinG.x(), res.p_EinG.y(), res.p_EinG.z(),
+                           res.resid_rms, res.num_inliers);
+            }
+            continue;
+        }
+
+        // 2. Stage 2: Transform ENU measurement & covariance into GTSAM frame G and attach to keyframe
+        gtsam::Key target_key;
+        if (!syncWithKeyframe(gps.timestamp, config_.gps_max_time_diff, target_key)) {
+            continue;
+        }
+
+        const auto& align = gps_aligner_.result();
+        gtsam::Point3 gps_in_G(align.enuToG(gps.meas_ENU));
+        Eigen::Matrix3d cov_in_G = align.rotateCovEtoG(gps.cov_ENU);
+
+        auto base_noise = GTSAMUtils::toGtsamNoiseModelEigClamp(cov_in_G);
+        auto robust_noise = gtsam::noiseModel::Robust::Create(
+            gtsam::noiseModel::mEstimator::Huber::Create(2.796), base_noise);
+
+        if (gps.body_P_antenna.has_value()) {
+            new_factors_.add(gtsam::GPSFactorArm(target_key, gps_in_G, *gps.body_P_antenna, robust_noise));
+        } else {
+            new_factors_.add(gtsam::GPSFactor(target_key, gps_in_G, robust_noise));
+        }
+        added_any_factor = true;
+        PRINT_DEBUG(GREEN "[GTSAM - GPS] Aligned GPS factor queued at t=%.9f\n" RESET, gps.timestamp);
+    }
+
+    // Optional: immediately commit newly added GPS factors so latest_nav/traj reflects them this frame
+    // (Alternatively, leave them in new_factors_ and let the next processKeyframe() commit them for zero extra solve cost)
+    (void)added_any_factor;
+}
+
+bool GTSAMBackendFixedLag::syncWithKeyframe(double timestamp, double max_time_diff, gtsam::Key& target_key) {
+    // Assumes graph_mtx_ is already held and active_keyframe_timestamps_ is non-empty
+    if (timestamp < active_keyframe_timestamps_.front().second - max_time_diff) {
+        PRINT_DEBUG(RED "[GTSAM - GPS] GPS timestamp %.9f is older than oldest active keyframe %.9f\n" RESET,
+                    timestamp, active_keyframe_timestamps_.front().second);
         return false;
     }
 
-    // Find nearest keyframe in active window
+    // Binary search for the first keyframe with kf_time >= timestamp
+    auto it = std::lower_bound(
+        active_keyframe_timestamps_.begin(),
+        active_keyframe_timestamps_.end(),
+        timestamp,
+        [](const auto& entry, double t) { return entry.second < t; });
+
     size_t best_keyframe_id = 0;
     double min_dt = std::numeric_limits<double>::max();
 
-    for (const auto& [kf_id, kf_time] : active_keyframe_timestamps_) {
-        double dt = std::abs(kf_time - timestamp);
-        if (dt < min_dt) {
-            min_dt = dt;
-            best_keyframe_id = kf_id;
+    // Check candidate at `it` (first keyframe >= timestamp)
+    if (it != active_keyframe_timestamps_.end()) {
+        min_dt = std::abs(it->second - timestamp);
+        best_keyframe_id = it->first;
+    }
+
+    // Check candidate just before `it` (last keyframe < timestamp)
+    if (it != active_keyframe_timestamps_.begin()) {
+        auto prev_it = std::prev(it);
+        double dt_prev = std::abs(prev_it->second - timestamp);
+        if (dt_prev < min_dt) {
+            min_dt = dt_prev;
+            best_keyframe_id = prev_it->first;
         }
     }
 
@@ -377,16 +478,134 @@ bool GTSAMBackendFixedLag::syncWithKeyframe(double timestamp, double max_time_di
     }
 
     target_key = X(best_keyframe_id);
+    PRINT_DEBUG(BLUE "[GTSAM - GPS] GPS-Keyframe match found (matched kf %zu, dt=%.4fs)\n" RESET,
+                best_keyframe_id, min_dt);
+    return true;
+}
 
-    const gtsam::Values current_estimate = smoother_.calculateEstimate();
+bool GTSAMBackendFixedLag::interpolatePoseInWindow(double timestamp,
+                                                   const gtsam::Values& estimate,
+                                                   gtsam::Pose3& T_out) const {
+    if (active_keyframe_timestamps_.empty()) {
+        return false;
+    }
+    const double t_first = active_keyframe_timestamps_.front().second;
+    const double t_last  = active_keyframe_timestamps_.back().second;
 
-    if (!current_estimate.exists(target_key) && !new_values_.exists(target_key)) {
-        PRINT_DEBUG(RED "[GTSAM - GPS] Target keyframe X(%zu) not present in graph state.\n" RESET, best_keyframe_id);
+    if (timestamp < t_first - config_.gps_max_time_diff || timestamp > t_last) {
         return false;
     }
 
-    PRINT_DEBUG(BLUE "[GTSAM - GPS] GPS-Keyframe match found (matched kf %zu, dt=%.4fs)\n" RESET, 
-                best_keyframe_id, min_dt);
+    auto it = std::lower_bound(
+        active_keyframe_timestamps_.begin(),
+        active_keyframe_timestamps_.end(),
+        timestamp,
+        [](const auto& entry, double t) { return entry.second < t; });
 
+    if (it == active_keyframe_timestamps_.begin()) {
+        T_out = estimate.at<gtsam::Pose3>(X(it->first));
+        return true;
+    }
+
+    const auto& curr_entry = *it;
+    const auto& prev_entry = *std::prev(it);
+
+    gtsam::Pose3 T_prev = estimate.at<gtsam::Pose3>(X(prev_entry.first));
+    gtsam::Pose3 T_curr = estimate.at<gtsam::Pose3>(X(curr_entry.first));
+
+    double dt = curr_entry.second - prev_entry.second;
+    if (dt < 1e-6) {
+        T_out = T_curr;
+        return true;
+    }
+
+    double alpha = std::clamp((timestamp - prev_entry.second) / dt, 0.0, 1.0);
+    gtsam::Vector6 xi = gtsam::Pose3::Logmap(T_prev.between(T_curr));
+    T_out = T_prev.compose(gtsam::Pose3::Expmap(alpha * xi));
     return true;
+}
+
+void GTSAMBackendFixedLag::pruneMarginalizedKeyframes(const gtsam::Values& estimate) {
+    while (!active_keyframe_timestamps_.empty() &&
+           !estimate.exists(X(active_keyframe_timestamps_.front().first))) {
+        active_keyframe_timestamps_.pop_front();
+    }
+}
+
+// ============================================================================
+// Non-blocking / O(1) Readers (never contend with smoother_.update() or IMU)
+// ============================================================================
+
+gtsam::NavState GTSAMBackendFixedLag::getCurrentNavState() const {
+    std::lock_guard<std::mutex> lck(cache_mtx_);
+    return cached_state_.navstate;
+}
+
+gtsam::imuBias::ConstantBias GTSAMBackendFixedLag::getCurrentBias() const {
+    std::lock_guard<std::mutex> lck(cache_mtx_);
+    return cached_state_.bias;
+}
+
+size_t GTSAMBackendFixedLag::getNumStates() const {
+    std::lock_guard<std::mutex> lck(cache_mtx_);
+    return cached_trajectory_.size();
+}
+
+BackendState GTSAMBackendFixedLag::getBackendState() const {
+    std::lock_guard<std::mutex> lck(cache_mtx_);
+    BackendState state = cached_state_;
+    state.numStates = cached_trajectory_.size();
+    return state;
+}
+
+std::vector<TimedPose> GTSAMBackendFixedLag::getActiveTrajectory() const {
+    std::lock_guard<std::mutex> lck(cache_mtx_);
+    return cached_trajectory_;
+}
+
+void GTSAMBackendFixedLag::updateConfig(const BackendOptions& config) {
+    std::lock_guard<std::mutex> lck(graph_mtx_);
+    config_ = config;
+    lag_ = config.lag_seconds;
+}
+
+EnuEstimate GTSAMBackendFixedLag::getLatestEnuEstimate(const Eigen::Vector3d& p_ANTinI) const 
+{
+    EnuEstimate out;
+    if (!is_initialized_.load(std::memory_order_acquire)) {
+        return out;
+    }
+
+    // 1. Copy alignment result (brief graph_mtx_)
+    GpsEnuAligner::Result align;
+    {
+        std::lock_guard<std::mutex> lck(graph_mtx_);
+        if (!gps_aligner_.isAligned()) {
+            return out;
+        }
+        align = gps_aligner_.result();
+    }
+
+    // 2. Copy latest cached state (brief cache_mtx_)
+    BackendState state;
+    {
+        std::lock_guard<std::mutex> lck(cache_mtx_);
+        state = cached_state_;
+    }
+
+    const gtsam::Pose3& T_ItoG = state.navstate.pose();
+    const Eigen::Matrix3d R_ItoG = T_ItoG.rotation().matrix();
+
+    // Position in G (IMU + optional lever arm) -> ENU
+    const Eigen::Vector3d p_G = T_ItoG.translation() + R_ItoG * p_ANTinI;
+    out.pos_enu = align.gToEnu(p_G);
+
+    // GTSAM Pose3 marginal covariance has translation in body frame (rows/cols 3..5) -> rotate I -> G -> ENU
+    const Eigen::Matrix3d cov_body = state.pose_cov.block<3, 3>(3, 3);
+    const Eigen::Matrix3d cov_G = R_ItoG * cov_body * R_ItoG.transpose();
+    out.cov_enu = align.rotateCovGtoE(cov_G);
+
+    out.timestamp = state.timestamp;
+    out.valid = true;
+    return out;
 }
