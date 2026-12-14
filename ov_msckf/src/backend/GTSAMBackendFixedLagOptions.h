@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "backend/GPSENUAligner.h"
+
 #include "utils/opencv_yaml_parse.h"
 #include "utils/print.h"
 
@@ -52,12 +54,16 @@ struct BackendOptions {
       (Eigen::Matrix<double, 6, 1>() << 0.01, 0.01, 0.01, 0.02, 0.02, 0.02).finished();
   Eigen::Vector3d gps_sigmas = Eigen::Vector3d(0.5, 0.5, 1.0);
 
-  double rel_pose_covariance_scale = 1.0; // scale factor applied to relative poses covariance 
+  double rel_pose_covariance_scale = 1.0; // scale factor applied to relative poses covariance
 
   // GPS Factor & Synchronization configuration
+  bool gps_active = true;
   double gps_max_time_diff = 0.05;
   bool gps_use_lever_arm = true;
   gtsam::Point3 gps_body_P_antenna = gtsam::Point3(0.0, 0.0, 0.0);
+
+  // GPS-ENU Aligner configuration
+  GpsEnuAligner::Options gps_aligner_config;
 
   // Debugging & Fault Diagnostics
   bool debug_dump_graph_on_exception = true;
@@ -152,6 +158,7 @@ struct BackendOptions {
       parser->parse_external("relative_config_gtsam", "noise_models", "rel_pose_covariance_scale", rel_pose_covariance_scale, false);
 
       // GPS (gps:)
+      parser->parse_external("relative_config_gtsam", "gps", "active", gps_active, false);
       parser->parse_external("relative_config_gtsam", "gps", "max_time_diff", gps_max_time_diff, false);
       parser->parse_external("relative_config_gtsam", "gps", "use_lever_arm", gps_use_lever_arm, false);
       tmp_vec3 = {gps_body_P_antenna.x(), gps_body_P_antenna.y(), gps_body_P_antenna.z()};
@@ -161,6 +168,14 @@ struct BackendOptions {
         std::exit(EXIT_FAILURE);
       }
       gps_body_P_antenna = gtsam::Point3(tmp_vec3.at(0), tmp_vec3.at(1), tmp_vec3.at(2));
+
+      // GPS Aligner (gps_aligner:)
+      parser->parse_external("relative_config_gtsam", "gps_aligner", "init_min_meas", gps_aligner_config.init_min_meas, false);
+      parser->parse_external("relative_config_gtsam", "gps_aligner", "init_max_pairs", gps_aligner_config.init_max_pairs, false);
+      parser->parse_external("relative_config_gtsam", "gps_aligner", "init_min_baseline", gps_aligner_config.init_min_baseline, false);
+      parser->parse_external("relative_config_gtsam", "gps_aligner", "noise_floor", gps_aligner_config.noise_floor, false);
+      parser->parse_external("relative_config_gtsam", "gps_aligner", "baseline_consistency_tol", gps_aligner_config.baseline_consistency_tol, false);
+      parser->parse_external("relative_config_gtsam", "gps_aligner", "resid_to_baseline_tol", gps_aligner_config.resid_to_baseline_tol, false);
 
       // Debugging (debug:)
       parser->parse_external("relative_config_gtsam", "debug", "dump_graph_on_exception", debug_dump_graph_on_exception, false);
@@ -198,15 +213,23 @@ struct BackendOptions {
     PRINT_DEBUG("    - rel_pose_sigmas: [%.3f, %.3f, %.3f, %.3f, %.3f, %.3f]\n",
                 rel_pose_sigmas(0), rel_pose_sigmas(1), rel_pose_sigmas(2),
                 rel_pose_sigmas(3), rel_pose_sigmas(4), rel_pose_sigmas(5));
-    PRINT_DEBUG("    - rel_pose_covariance_scale: %.3f\n", 
+    PRINT_DEBUG("    - rel_pose_covariance_scale: %.3f\n",
                 rel_pose_covariance_scale);
     PRINT_DEBUG("    - gps_sigmas: [%.3f, %.3f, %.3f]\n",
                 gps_sigmas(0), gps_sigmas(1), gps_sigmas(2));
     PRINT_DEBUG("  - gps:\n");
+    PRINT_DEBUG("    - active: %d\n", gps_active);
     PRINT_DEBUG("    - max_time_diff: %.3f\n", gps_max_time_diff);
     PRINT_DEBUG("    - use_lever_arm: %d\n", gps_use_lever_arm);
     PRINT_DEBUG("    - body_P_antenna: [%.3f, %.3f, %.3f]\n",
                 gps_body_P_antenna.x(), gps_body_P_antenna.y(), gps_body_P_antenna.z());
+    PRINT_DEBUG("  - gps_aligner:\n");
+    PRINT_DEBUG("    - init_min_meas: %d\n", gps_aligner_config.init_min_meas);
+    PRINT_DEBUG("    - init_max_pairs: %d\n", gps_aligner_config.init_max_pairs);
+    PRINT_DEBUG("    - init_min_baseline: %.3f\n", gps_aligner_config.init_min_baseline);
+    PRINT_DEBUG("    - noise_floor: %.3f\n", gps_aligner_config.noise_floor);
+    PRINT_DEBUG("    - baseline_consistency_tol: %.3f\n", gps_aligner_config.baseline_consistency_tol);
+    PRINT_DEBUG("    - resid_to_baseline_tol: %.3f\n", gps_aligner_config.resid_to_baseline_tol);
     PRINT_DEBUG("  - debug:\n");
     PRINT_DEBUG("    - dump_graph_on_exception: %d\n", debug_dump_graph_on_exception);
     PRINT_DEBUG("    - dump_dir: %s\n", debug_dump_dir.c_str());

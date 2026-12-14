@@ -26,6 +26,8 @@ GTSAMBackendFixedLag::GTSAMBackendFixedLag(const BackendOptions& config)
     imu_params_->integrationCovariance   = gtsam::Matrix33::Identity() * config_.imu_integration_covariance;
     imu_params_->biasAccCovariance       = gtsam::Matrix33::Identity() * config_.imu_bias_acc_covariance;
     imu_params_->biasOmegaCovariance     = gtsam::Matrix33::Identity() * config_.imu_bias_gyro_covariance;
+    
+    gps_aligner_ = GpsEnuAligner(config.gps_aligner_config);
 
     setupNoiseModels();
 }
@@ -265,7 +267,7 @@ void GTSAMBackendFixedLag::processKeyframe(double timestamp,
             estimate_ms = std::chrono::duration<double, std::milli>(t_est_1 - t_est_0).count();
 
             // Capture graph for visualization purposes
-            graph_inspector_.maybeCapture(timestamp, smoother_, estimate, active_keyframe_timestamps_);
+            graph_inspector_.maybeCapture(timestamp, smoother_, estimate);
 
             // Drain buffered GPS fixes: 
             //      1. feeds GpsEnuAligner until aligned
@@ -346,7 +348,12 @@ bool GTSAMBackendFixedLag::processGps(double timestamp,
 bool GTSAMBackendFixedLag::processGps(double timestamp,
                                       const Eigen::Vector3d& gps_position_enu,
                                       const Eigen::Matrix3d& cov_enu,
-                                      const std::optional<gtsam::Point3>& body_P_antenna) {
+                                      const std::optional<gtsam::Point3>& body_P_antenna) 
+{
+    if (!config_.gps_active) {
+        return false;
+    }
+
     if (!is_initialized_.load(std::memory_order_acquire)) {
         PRINT_DEBUG(YELLOW "[GTSAM WARNING] Backend not initialized. Skipping GPS update.\n" RESET);
         return false;
@@ -399,9 +406,9 @@ void GTSAMBackendFixedLag::drainGpsQueueLocked(double current_kf_timestamp,
                                         ? Eigen::Vector3d(*gps.body_P_antenna)
                                         : Eigen::Vector3d::Zero();
             
-            PRINT_DEBUG(GREEN "[GTSAM - GPS] Adding new GPS measurement to aligner (%d pairs)\n" RESET, gps_aligner_.numPairs());
+            PRINT_DEBUG(RED "[GTSAM - GPS] Adding new GPS measurement to aligner (%d pairs)\n" RESET, gps_aligner_.numPairs());
 
-            if (gps_aligner_.addMeasurement(gps.timestamp, T_interp, p_ant, gps.meas_ENU, gps.cov_ENU)) {
+            if (gps_aligner_.addMeasurement(T_interp, p_ant, gps.meas_ENU, gps.cov_ENU)) {
                 const auto& res = gps_aligner_.result();
                 PRINT_INFO(GREEN "[GTSAM - GPS] 4-DoF ENU->G alignment solved! yaw=%.2f deg, t=[%.2f, %.2f, %.2f], rms=%.2f m (%d inliers)\n" RESET,
                            res.psi * 180.0 / M_PI, res.p_EinG.x(), res.p_EinG.y(), res.p_EinG.z(),
@@ -430,7 +437,7 @@ void GTSAMBackendFixedLag::drainGpsQueueLocked(double current_kf_timestamp,
             new_factors_.add(gtsam::GPSFactor(target_key, gps_in_G, robust_noise));
         }
         added_any_factor = true;
-        PRINT_DEBUG(GREEN "[GTSAM - GPS] Aligned GPS factor queued at t=%.9f\n" RESET, gps.timestamp);
+        PRINT_DEBUG(RED "[GTSAM - GPS] Aligned GPS factor queued at t=%.9f\n" RESET, gps.timestamp);
     }
 
     // Optional: immediately commit newly added GPS factors so latest_nav/traj reflects them this frame
@@ -608,4 +615,14 @@ EnuEstimate GTSAMBackendFixedLag::getLatestEnuEstimate(const Eigen::Vector3d& p_
     out.timestamp = state.timestamp;
     out.valid = true;
     return out;
+}
+
+bool GTSAMBackendFixedLag::getGpsAlignmentResult(GpsEnuAligner::Result& out) const 
+{
+  std::lock_guard<std::mutex> lck(graph_mtx_);
+  if (!gps_aligner_.isAligned()) {
+    return false;
+  }
+  out = gps_aligner_.result();
+  return true;
 }

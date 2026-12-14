@@ -79,9 +79,15 @@ class GTSAMGraphVisualizer {
       m.type = type;
       m.action = visualization_msgs::msg::Marker::ADD;
       m.pose.orientation.w = 1.0;
+      m.color.r = 1.0f;
+      m.color.g = 1.0f;
+      m.color.b = 1.0f;
+      m.color.a = 1.0f;  // Required so RViz2 does not cull per-vertex colored markers
       m.scale.x = scale;
-      m.scale.y = scale;
-      m.scale.z = scale;
+      if (type != visualization_msgs::msg::Marker::LINE_LIST) {
+        m.scale.y = scale;
+        m.scale.z = scale;
+      }
       return m;
     };
 

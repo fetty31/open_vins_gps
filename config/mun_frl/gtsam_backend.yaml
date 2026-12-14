@@ -2,7 +2,7 @@
 
 gtsam_backend:
   enabled: true
-  lag_seconds: 250.0
+  lag_seconds: 2.0
 
 isam2:
   relinearize_threshold: 0.01     # Default 0.1 is too coarse for IMU + Pose3
@@ -30,9 +30,18 @@ noise_models:
   gps_sigmas: [0.5, 0.5, 1.0]
 
 gps:
+  active: true
   max_time_diff: 0.2
   use_lever_arm: true
   body_P_antenna: [-0.14440, 0.05530, -0.53470]
+
+gps_aligner:
+  init_min_meas: 15
+  init_max_pairs: 60
+  init_min_baseline: 8.0
+  noise_floor: 0.5
+  baseline_consistency_tol: 0.15
+  resid_to_baseline_tol: 0.20
 
 debug:
   dump_graph_on_exception: true

@@ -25,7 +25,6 @@ namespace ov_gtsam_backend {
 struct GraphNodeViz {
   uint64_t id = 0;
   char symbol = 'x';
-  double timestamp = 0.0;
   gtsam::Pose3 pose_G;
   bool has_gps = false;
   bool has_prior = false;
@@ -67,8 +66,7 @@ class GTSAMGraphInspector {
    */
   void maybeCapture(double timestamp,
                     const gtsam::IncrementalFixedLagSmoother& smoother,
-                    const gtsam::Values& estimate,
-                    const std::deque<std::pair<gtsam::Key, double>>& active_keyframes) {
+                    const gtsam::Values& estimate) {
     if (!enabled_.load(std::memory_order_relaxed)) {
       return;
     }
@@ -80,21 +78,23 @@ class GTSAMGraphInspector {
     GraphSnapshot snap;
     snap.sequence = ++sequence_counter_;
     snap.timestamp = timestamp;
-    snap.nodes.reserve(active_keyframes.size());
+    snap.nodes.reserve(estimate.size());
 
-    // Fast lookup table for active keyframe indices
+    // Fast lookup table for active Pose3 indices (we skip velocity and bias nodes)
     std::unordered_map<gtsam::Key, size_t> key_to_idx;
-    key_to_idx.reserve(active_keyframes.size());
+    key_to_idx.reserve(estimate.size());
 
-    for (const auto& [key, ts] : active_keyframes) {
-      if (!estimate.exists(key)) continue;
+    for (const auto& key_val : estimate) {
+      const auto* pose_val = dynamic_cast<const gtsam::GenericValue<gtsam::Pose3>*>(&key_val.value);
+      if (!pose_val) continue;
+
+      const gtsam::Key key = key_val.key;
       const gtsam::Symbol sym(key);
       key_to_idx.emplace(key, snap.nodes.size());
       snap.nodes.push_back(GraphNodeViz{
           sym.index(),
           static_cast<char>(sym.chr()),
-          ts,
-          estimate.at<gtsam::Pose3>(key),
+          pose_val->value(),
           false,
           false});
     }
@@ -108,7 +108,9 @@ class GTSAMGraphInspector {
       if (const auto between = std::dynamic_pointer_cast<gtsam::BetweenFactor<gtsam::Pose3>>(factor)) {
         const gtsam::Key k1 = between->key1();
         const gtsam::Key k2 = between->key2();
-        if (!estimate.exists(k1) || !estimate.exists(k2)) continue;
+        const auto it1 = key_to_idx.find(k1);
+        const auto it2 = key_to_idx.find(k2);
+        if (it1 == key_to_idx.end() || it2 == key_to_idx.end()) continue;
 
         const uint64_t idx1 = gtsam::Symbol(k1).index();
         const uint64_t idx2 = gtsam::Symbol(k2).index();
@@ -117,32 +119,28 @@ class GTSAMGraphInspector {
 
         snap.edges.push_back(GraphEdgeViz{
             type,
-            estimate.at<gtsam::Pose3>(k1).translation(),
-            estimate.at<gtsam::Pose3>(k2).translation()});
+            snap.nodes[it1->second].pose_G.translation(),
+            snap.nodes[it2->second].pose_G.translation()});
       } else if (const auto gps = std::dynamic_pointer_cast<gtsam::GPSFactor>(factor)) {
-        const gtsam::Key k = gps->key();
-        if (!estimate.exists(k)) continue;
+        const auto it = key_to_idx.find(gps->key());
+        if (it == key_to_idx.end()) continue;
 
-        if (auto it = key_to_idx.find(k); it != key_to_idx.end()) {
-          snap.nodes[it->second].has_gps = true;
-        }
+        snap.nodes[it->second].has_gps = true;
         snap.edges.push_back(GraphEdgeViz{
             GraphEdgeViz::Type::GPS_ANCHOR,
-            estimate.at<gtsam::Pose3>(k).translation(),
+            snap.nodes[it->second].pose_G.translation(),
             gps->measurementIn()});
       } else if (const auto gps_arm = std::dynamic_pointer_cast<gtsam::GPSFactorArm>(factor)) {
-        const gtsam::Key k = gps_arm->key();
-        if (!estimate.exists(k)) continue;
+        const auto it = key_to_idx.find(gps_arm->key());
+        if (it == key_to_idx.end()) continue;
 
-        if (auto it = key_to_idx.find(k); it != key_to_idx.end()) {
-          snap.nodes[it->second].has_gps = true;
-        }
+        snap.nodes[it->second].has_gps = true;
         snap.edges.push_back(GraphEdgeViz{
             GraphEdgeViz::Type::GPS_ANCHOR,
-            estimate.at<gtsam::Pose3>(k).translation(),
+            snap.nodes[it->second].pose_G.translation(),
             gps_arm->measurementIn()});
       } else if (const auto prior = std::dynamic_pointer_cast<gtsam::PriorFactor<gtsam::Pose3>>(factor)) {
-        if (auto it = key_to_idx.find(prior->key()); it != key_to_idx.end()) {
+        if (const auto it = key_to_idx.find(prior->key()); it != key_to_idx.end()) {
           snap.nodes[it->second].has_prior = true;
         }
       }

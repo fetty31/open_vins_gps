@@ -45,7 +45,7 @@
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <tf2_ros/transform_broadcaster.h>
 
-#include "ros/GTSAMGraphVisualizer.h"
+#include "ros/ROS2GTSAMGraphVisualizer.h"
 
 #include <atomic>
 #include <fstream>
@@ -197,8 +197,12 @@ protected:
   // GTSAM backend
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pub_odom_gtsam;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pub_path_gtsam;
+  rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pub_path_gtsam_enu;
   rclcpp::Publisher<sensor_msgs::msg::NavSatFix>::SharedPtr pub_gtsam_navsat;
   std::unique_ptr<GTSAMGraphVisualizer> gtsam_graph_viz_;
+
+  std::mutex poses_gtsam_enu_mtx;
+  std::vector<geometry_msgs::msg::PoseStamped> poses_gtsam_enu;
 
   // Groundtruth infomation
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pub_pathgt;

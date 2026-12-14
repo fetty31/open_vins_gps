@@ -136,6 +136,8 @@ public:
 
     EnuEstimate getLatestEnuEstimate(const Eigen::Vector3d& p_ANTinI = Eigen::Vector3d::Zero()) const;
 
+    bool getGpsAlignmentResult(GpsEnuAligner::Result& out) const;
+
 private:
     void setupNoiseModels();
 

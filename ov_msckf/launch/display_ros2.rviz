@@ -46,7 +46,7 @@ Visualization Manager:
         All Enabled: true
         cam0:
           Value: true
-        enu:
+        enu_gtsam:
           Value: true
         global:
           Value: true
@@ -58,7 +58,7 @@ Visualization Manager:
       Show Axes: true
       Show Names: true
       Tree:
-        enu:
+        enu_gtsam:
           {}
         global:
           imu:
@@ -153,8 +153,36 @@ Visualization Manager:
     - Alpha: 1
       Buffer Length: 1
       Class: rviz_default_plugins/Path
-      Color: 255; 0; 0
+      Color: 255; 255; 0
       Enabled: true
+      Head Diameter: 0.30000001192092896
+      Head Length: 0.20000000298023224
+      Length: 0.30000001192092896
+      Line Style: Billboards
+      Line Width: 0.20000000298023224
+      Name: Path ENU Backend
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0
+      Pose Color: 255; 85; 255
+      Pose Style: None
+      Radius: 0.029999999329447746
+      Shaft Diameter: 0.10000000149011612
+      Shaft Length: 0.10000000149011612
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /ov_msckf/path_gtsam_enu
+      Value: true
+    - Alpha: 1
+      Buffer Length: 1
+      Class: rviz_default_plugins/Path
+      Color: 255; 0; 0
+      Enabled: false
       Head Diameter: 0.30000001192092896
       Head Length: 0.20000000298023224
       Length: 0.30000001192092896
@@ -177,7 +205,7 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /ov_msckf/path_gtsam
-      Value: true
+      Value: false
     - Alpha: 0.800000011920929
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
@@ -430,6 +458,10 @@ Visualization Manager:
       Enabled: true
       Name: FactorGraph
       Namespaces:
+        graph/gps_targets: true
+        graph/gps_tethers: true
+        graph/node_axes: true
+        graph/nodes: true
         graph/odom_edges: true
       Topic:
         Depth: 5
@@ -481,26 +513,26 @@ Visualization Manager:
   Value: true
   Views:
     Current:
-      Class: rviz_default_plugins/Orbit
-      Distance: 16.845151901245117
+      Class: rviz_default_plugins/ThirdPersonFollower
+      Distance: 60.00122833251953
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: -2.998866319656372
-        Y: 13.809746742248535
-        Z: 33.8897705078125
+        X: -4.006955146789551
+        Y: -2.412703037261963
+        Z: 9.5367431640625e-06
       Focal Shape Fixed Size: false
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 1.0397975444793701
+      Pitch: 0.7803981304168701
       Target Frame: <Fixed Frame>
-      Value: Orbit (rviz)
-      Yaw: 1.5840932130813599
+      Value: ThirdPersonFollower (rviz_default_plugins)
+      Yaw: 3.075397491455078
     Saved: ~
 Window Geometry:
   Current Depths:
