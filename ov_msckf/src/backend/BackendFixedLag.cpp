@@ -342,7 +342,7 @@ void BackendFixedLag::processKeyframeWorker(PendingKeyframe&& kf) {
             // Capture graph for visualization
             graph_inspector_.maybeCapture(kf.timestamp, smoother_, estimate);
 
-            // Invoke all registered factor providers (GPS, Velocity, etc.) to stage factors into new_factors_
+            // Invoke all registered factor providers (GPS, Velocity, ZUPT, etc.) to stage factors into new_factors_
             std::vector<std::shared_ptr<IFactorProvider>> providers_snapshot;
             {
                 std::lock_guard<std::mutex> prov_lck(providers_mtx_);
@@ -411,8 +411,8 @@ void BackendFixedLag::processKeyframeWorker(PendingKeyframe&& kf) {
 }
 
 bool BackendFixedLag::processGps(double timestamp,
-                                      const gtsam::Point3& gps_position_enu,
-                                      const gtsam::Point3& body_P_antenna) {
+                                const gtsam::Point3& gps_position_enu,
+                                const gtsam::Point3& body_P_antenna) {
     return processGps(timestamp,
                       Eigen::Vector3d(gps_position_enu),
                       gps_noise_->covariance(),
@@ -420,7 +420,7 @@ bool BackendFixedLag::processGps(double timestamp,
 }
 
 bool BackendFixedLag::processGps(double timestamp,
-                                      const gtsam::Point3& gps_position_enu) {
+                                const gtsam::Point3& gps_position_enu) {
     return processGps(timestamp,
                       Eigen::Vector3d(gps_position_enu),
                       gps_noise_->covariance(),
@@ -428,9 +428,9 @@ bool BackendFixedLag::processGps(double timestamp,
 }
 
 bool BackendFixedLag::processGps(double timestamp,
-                                      const Eigen::Vector3d& gps_position_enu,
-                                      const Eigen::Matrix3d& cov_enu,
-                                      const std::optional<gtsam::Point3>& body_P_antenna) {
+                                const Eigen::Vector3d& gps_position_enu,
+                                const Eigen::Matrix3d& cov_enu,
+                                const std::optional<gtsam::Point3>& body_P_antenna) {
     if (!is_initialized_.load(std::memory_order_acquire) || !gps_provider_) {
         return false;
     }

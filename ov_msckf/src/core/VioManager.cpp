@@ -257,7 +257,7 @@ void VioManager::feed_measurement_gps(const ov_core::GpsData &message) {
     if(gtsam_backend)
     {
       gtsam_backend->processGps(g.timestamp, gtsam::Point3(g.meas_ENU(0), g.meas_ENU(1), g.meas_ENU(2)),
-                                params.backend.gps_body_P_antenna);
+                                g.cov, params.backend.gps_body_P_antenna);
     }
   }
 
