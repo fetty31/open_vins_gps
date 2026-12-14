@@ -2,7 +2,7 @@
 
 gtsam_backend:
   enabled: true
-  lag_seconds: 2.0
+  lag_seconds: 25.0
 
 isam2:
   relinearize_threshold: 0.01     # Default 0.1 is too coarse for IMU + Pose3

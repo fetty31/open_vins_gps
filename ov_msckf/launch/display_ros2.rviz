@@ -44,26 +44,13 @@ Visualization Manager:
       Frame Timeout: 120
       Frames:
         All Enabled: true
-        cam0:
-          Value: true
-        enu_gtsam:
-          Value: true
-        global:
-          Value: true
-        imu:
-          Value: true
       Marker Scale: 1
       Name: TF
       Show Arrows: false
       Show Axes: true
       Show Names: true
       Tree:
-        enu_gtsam:
-          {}
-        global:
-          imu:
-            cam0:
-              {}
+        {}
       Update Interval: 0
       Value: true
     - Class: rviz_default_plugins/Image
@@ -458,11 +445,7 @@ Visualization Manager:
       Enabled: true
       Name: FactorGraph
       Namespaces:
-        graph/gps_targets: true
-        graph/gps_tethers: true
-        graph/node_axes: true
-        graph/nodes: true
-        graph/odom_edges: true
+        {}
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -521,18 +504,18 @@ Visualization Manager:
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: -4.006955146789551
-        Y: -2.412703037261963
-        Z: 9.5367431640625e-06
+        X: -6.554142951965332
+        Y: -0.9842674732208252
+        Z: 5.7220458984375e-06
       Focal Shape Fixed Size: false
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 0.7803981304168701
+      Pitch: 0.7603981494903564
       Target Frame: <Fixed Frame>
       Value: ThirdPersonFollower (rviz_default_plugins)
-      Yaw: 3.075397491455078
+      Yaw: 3.165397882461548
     Saved: ~
 Window Geometry:
   Current Depths:

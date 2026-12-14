@@ -10,6 +10,9 @@
 #include <iostream>
 #include <filesystem>
 #include <fstream>
+#include <atomic>
+#include <condition_variable>
+#include <thread>
 
 #include <gtsam/geometry/Pose3.h>
 #include <gtsam/geometry/Point3.h>
@@ -65,7 +68,7 @@ class GTSAMBackendFixedLag {
 public:
     GTSAMBackendFixedLag(const BackendOptions& config);
     
-    ~GTSAMBackendFixedLag() = default;
+    ~GTSAMBackendFixedLag(); // Join worker_thread_ cleanly
 
     // Symbol helper aliases
     static gtsam::Symbol X(size_t i) { return gtsam::Symbol('x', i); }
@@ -139,6 +142,17 @@ public:
     bool getGpsAlignmentResult(GpsEnuAligner::Result& out) const;
 
 private:
+    struct PendingKeyframe {
+        double timestamp = 0.0;
+        gtsam::Pose3 pose;
+        gtsam::noiseModel::Gaussian::shared_ptr noise;
+        gtsam::PreintegratedCombinedMeasurements imu_meas;
+    };
+
+    void workerLoop();
+
+    void processKeyframeWorker(PendingKeyframe&& kf);
+
     void setupNoiseModels();
 
     void pruneMarginalizedKeyframes(const gtsam::Values& estimate);
@@ -157,23 +171,33 @@ private:
 
     std::atomic<bool> is_initialized_{false};
 
+    // Worker
+    std::thread worker_thread_;
+    std::mutex kf_queue_mtx_;
+    std::condition_variable kf_queue_cv_;
+    std::deque<PendingKeyframe> kf_queue_;
+    std::atomic<bool> stop_worker_{false};
+
     // Fine-grained mutexes:
     // Lock order (when both are needed): graph_mtx_ FIRST, then imu_mtx_
     mutable std::mutex graph_mtx_;
     mutable std::mutex imu_mtx_;
+    mutable std::mutex gps_mtx_;
 
     // Cached outputs 
     mutable std::mutex cache_mtx_;
 
     BackendState cached_state_;
     std::vector<TimedPose> cached_trajectory_;
+    GpsEnuAligner::Result cached_align_result_; 
 
     double current_timestamp_;
     double last_imu_timestamp_;
     size_t keyframe_counter_;
 
     // Last keyframe pose
-    std::optional<gtsam::Pose3> last_keyframe_pose_;
+    gtsam::Pose3 last_keyframe_pose_;
+    gtsam::imuBias::ConstantBias latest_bias_; // Protected by imu_mtx_
 
     // GTSAM Graph Objects
     gtsam::IncrementalFixedLagSmoother smoother_;
