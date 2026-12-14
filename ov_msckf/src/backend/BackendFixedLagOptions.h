@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-#include "backend/GPSENUAligner.h"
+#include "backend/utils/GpsEnuAligner.h"
 
 #include "utils/opencv_yaml_parse.h"
 #include "utils/print.h"

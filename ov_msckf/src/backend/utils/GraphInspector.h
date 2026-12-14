@@ -50,9 +50,9 @@ struct GraphSnapshot {
   std::vector<GraphEdgeViz> edges;
 };
 
-class GTSAMGraphInspector {
+class GraphInspector {
  public:
-  explicit GTSAMGraphInspector(uint32_t capture_every_n = 5, bool enabled = true)
+  explicit GraphInspector(uint32_t capture_every_n = 5, bool enabled = true)
       : capture_every_n_(capture_every_n > 0 ? capture_every_n : 1),
         enabled_(enabled) {}
 

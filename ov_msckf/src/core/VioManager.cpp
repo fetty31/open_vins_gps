@@ -44,7 +44,7 @@
 #include "update/UpdaterSLAM.h"
 #include "update/UpdaterZeroVelocity.h"
 
-#include "backend/GTSAMBackendFixedLag.h"
+#include "backend/BackendFixedLag.h"
 
 using namespace ov_core;
 using namespace ov_type;
@@ -184,7 +184,7 @@ VioManager::VioManager(VioManagerOptions &params_) : thread_init_running(false),
 
   if (params.backend.enabled)
   {
-    gtsam_backend = std::make_shared<ov_gtsam_backend::GTSAMBackendFixedLag>(params.backend);
+    gtsam_backend = std::make_shared<ov_gtsam_backend::BackendFixedLag>(params.backend);
   }
 }
 

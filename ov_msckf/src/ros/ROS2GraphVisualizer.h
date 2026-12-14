@@ -5,7 +5,7 @@
 #include <string>
 #include <visualization_msgs/msg/marker_array.hpp>
 
-#include "backend/GTSAMGraphInspector.h"
+#include "backend/utils/GraphInspector.h"
 
 /**
  * @brief Renders a GTSAM factor graph snapshot as a layered RViz MarkerArray.
@@ -24,7 +24,7 @@
  *  - graph/gps_tethers [LINE_LIST]  : Orange (1.00, 0.50, 0.00) lines linking pose nodes to GPS measurements
  *  - graph/gps_targets [CUBE_LIST]  : Dark orange (1.00, 0.45, 0.00) cubes at the GPS measurement positions in G
  */
-class GTSAMGraphVisualizer {
+class GraphVisualizer {
  public:
   struct Options {
     std::string topic = "gtsam_factor_graph";
@@ -36,12 +36,12 @@ class GTSAMGraphVisualizer {
     size_t axis_stride = 5;          // Draw RGB orientation triad every N nodes (0 = off)
   };
 
-  GTSAMGraphVisualizer(rclcpp::Node::SharedPtr node, const Options& opts)
+  GraphVisualizer(rclcpp::Node::SharedPtr node, const Options& opts)
       : node_(std::move(node)), opts_(opts) {
     pub_ = node_->create_publisher<visualization_msgs::msg::MarkerArray>(opts_.topic, 10);
   }
 
-  explicit GTSAMGraphVisualizer(rclcpp::Node::SharedPtr node)
+  explicit GraphVisualizer(rclcpp::Node::SharedPtr node)
       : node_(std::move(node)), opts_(Options()) {
     pub_ = node_->create_publisher<visualization_msgs::msg::MarkerArray>(opts_.topic, 10);
   }
@@ -50,7 +50,7 @@ class GTSAMGraphVisualizer {
    * @brief Automatically toggles backend capture based on active RViz subscribers,
    *        and publishes a MarkerArray only when a new snapshot is ready.
    */
-  void publish(ov_gtsam_backend::GTSAMGraphInspector& inspector) {
+  void publish(ov_gtsam_backend::GraphInspector& inspector) {
     if (!pub_ || !node_) return;
 
     // Zero backend overhead when RViz is not subscribed to this topic

@@ -34,7 +34,7 @@
 #include "update/UpdaterOptions.h"
 #include "utils/NoiseManager.h"
 
-#include "backend/GTSAMBackendFixedLagOptions.h"
+#include "backend/BackendFixedLagOptions.h"
 
 #include "init/InertialInitializerOptions.h"
 

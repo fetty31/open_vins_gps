@@ -105,7 +105,8 @@ list(APPEND LIBRARY_SOURCES
         src/update/UpdaterSLAM.cpp
         src/update/UpdaterZeroVelocity.cpp
         src/update/UpdaterGPS.cpp
-        src/backend/GTSAMBackendFixedLag.cpp
+        src/backend/factors/GpsFactorProvider.cpp
+        src/backend/BackendFixedLag.cpp
 )
 if (catkin_FOUND AND ENABLE_ROS)
     list(APPEND LIBRARY_SOURCES src/ros/ROS1Visualizer.cpp src/ros/ROSVisualizerHelper.cpp)

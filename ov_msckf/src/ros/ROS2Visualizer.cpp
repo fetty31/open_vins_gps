@@ -34,7 +34,7 @@
 #include "utils/quat_ops.h"
 #include "utils/sensor_data.h"
 
-#include "backend/GTSAMBackendFixedLag.h"
+#include "backend/BackendFixedLag.h"
 
 using namespace ov_core;
 using namespace ov_type;
@@ -109,7 +109,7 @@ ROS2Visualizer::ROS2Visualizer(std::shared_ptr<rclcpp::Node> node, std::shared_p
     PRINT_DEBUG("Publishing: %s\n", pub_gtsam_navsat->get_topic_name());
   }
 
-  gtsam_graph_viz_ = std::make_unique<GTSAMGraphVisualizer>(_node);
+  gtsam_graph_viz_ = std::make_unique<GraphVisualizer>(_node);
 
   // Load groundtruth if we have it and are not doing simulation
   // NOTE: needs to be a csv ASL format file
