@@ -20,6 +20,8 @@
 #include <gtsam/slam/PriorFactor.h>
 #include <gtsam/nonlinear/IncrementalFixedLagSmoother.h>
 
+#include "backend/factors/GpsEnuFactor.h"
+
 namespace ov_gtsam_backend {
 
 struct GraphNodeViz {
@@ -139,6 +141,29 @@ class GraphInspector {
             GraphEdgeViz::Type::GPS_ANCHOR,
             snap.nodes[it->second].pose_G.translation(),
             gps_arm->measurementIn()});
+      } else if (const auto gps_enu = std::dynamic_pointer_cast<GpsEnuFactor>(factor)) {
+        const auto it = key_to_idx.find(gps_enu->key1());
+        if (it == key_to_idx.end()) continue;
+
+        snap.nodes[it->second].has_gps = true;
+
+        gtsam::Point3 meas_G = gps_enu->measurementIn();
+        if (estimate.exists(gps_enu->key2()) && estimate.exists(gps_enu->key3())) {
+          const double psi = estimate.at<double>(gps_enu->key2());
+          const gtsam::Point3 p_EinG = estimate.at<gtsam::Point3>(gps_enu->key3());
+          // R_z(psi) rotates E -> G
+          const double c = std::cos(psi), s = std::sin(psi);
+          Eigen::Matrix3d R_EtoG;
+          R_EtoG <<  c, -s, 0.0,
+                    s,  c, 0.0,
+                    0.0, 0.0, 1.0;
+          meas_G = R_EtoG * gps_enu->measurementIn() + p_EinG;
+        }
+
+        snap.edges.push_back(GraphEdgeViz{
+            GraphEdgeViz::Type::GPS_ANCHOR,
+            snap.nodes[it->second].pose_G.translation(),
+            meas_G});
       } else if (const auto prior = std::dynamic_pointer_cast<gtsam::PriorFactor<gtsam::Pose3>>(factor)) {
         if (const auto it = key_to_idx.find(prior->key()); it != key_to_idx.end()) {
           snap.nodes[it->second].has_prior = true;

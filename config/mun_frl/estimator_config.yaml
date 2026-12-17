@@ -18,6 +18,8 @@ verbosity: "ALL" # ALL, DEBUG, INFO, WARNING, ERROR, SILENT
 publish_global_to_imu_tf: true # if we should publish the global->imu transform (for rviz, etc)
 publish_calibration_tf: true # if we should publish the imu->cam transform (for rviz, etc)
 
+multi_threading_pubs: true
+
 use_fej: true # if first-estimate Jacobians should be used (enable for good consistency)
 integration: "rk4" # discrete, rk4, analytical (if rk4 or analytical used then analytical covariance propagation is used)
 use_stereo: false # if we have more than 1 camera, if we should try to track stereo constraints
@@ -55,7 +57,9 @@ zupt_only_at_beginning: true
 
 # GPS fusion: single-filter, position-domain (i.e. loosely coupled -- the measurement is a receiver PVT
 # solution, not raw pseudoranges). See ov_msckf/src/update/UpdaterGPS.h for the full design notes.
-gps_enabled: false # if we should fuse GPS into the filter (requires a valid NavSatFix topic)
+topic_gps: "/fix" # ROS topic for sensor_msgs/NavSatFix (overridable via ROS param topic_gps, e.g. -p topic_gps:=...)
+
+gps_enabled: true # if we should fuse GPS into the filter (requires a valid NavSatFix topic)
 gps_chi2_multipler: 5.0 # chi2 gate multiplier applied to both per-fix updates and the delayed-init gate
 gps_noise_floor: 0.5 # minimum std (meters, per axis) we floor the reported fix covariance to
 gps_noise_multiplier: 1.0 # multiplier applied to the (floored) covariance from the GPS message
@@ -80,8 +84,9 @@ gps_gap_max_sigma: 25.0 # ceiling (meters, 1-sigma) on the cumulative inflation 
 # just restores the rejection cascade; this bounds that escalation so the gate cannot be widened until it
 # stops rejecting multipath. On hitting it we stop and let gps_reset_after_rejection_secs take over.
 gps_max_late_dt: 0.5 # fixes older than (state time - this) are dropped with a warning instead of processed
-topic_gps: "/fix" # ROS topic for sensor_msgs/NavSatFix (overridable via ROS param topic_gps, e.g. -p topic_gps:=...)
 # gps_datum: [42.293227, -71.263640, 50.0] # optional fixed [lat, lon, alt] datum; if omitted the first valid fix is used
+gps_datum_source: 2 # 1 = use datum from topic, 0 = use fixed datum, otherwise use first GPS fix
+datum_topic: "/ap/gps_global_origin/filtered" # topic for the GPS datum if gps_datum_source is 1
 
 # ==================================================================
 # ==================================================================

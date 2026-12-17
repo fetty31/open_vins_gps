@@ -108,6 +108,7 @@ public:
     std::vector<TimedPose> getActiveTrajectory() const;
     EnuEstimate getLatestEnuEstimate(const Eigen::Vector3d& p_ANTinI = Eigen::Vector3d::Zero()) const;
     bool getGpsAlignmentResult(GpsEnuAligner::Result& out) const;
+    bool getFirstGpsAlignmentResult(GpsEnuAligner::Result& out) const;
 
     GraphInspector& graphInspector() { return graph_inspector_; }
     const GraphInspector& graphInspector() const { return graph_inspector_; }
@@ -148,6 +149,7 @@ private:
     gtsam::FixedLagSmoother::KeyTimestampMap new_timestamps_;
     std::deque<std::pair<size_t, double>> active_keyframe_timestamps_;
     gtsam::Pose3 last_keyframe_pose_;
+    gtsam::Values last_estimate_;
     double current_timestamp_ = -1.0;
     size_t keyframe_counter_ = 0;
 

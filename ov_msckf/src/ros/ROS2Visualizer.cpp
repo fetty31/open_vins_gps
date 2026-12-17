@@ -46,9 +46,6 @@ ROS2Visualizer::ROS2Visualizer(std::shared_ptr<rclcpp::Node> node, std::shared_p
   // Setup our transform broadcaster
   mTfBr = std::make_shared<tf2_ros::TransformBroadcaster>(node);
 
-  // Create image transport
-  image_transport::ImageTransport it(node);
-
   // Setup pose and path publisher
   pub_poseimu = node->create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>("poseimu", 2);
   PRINT_DEBUG("Publishing: %s\n", pub_poseimu->get_topic_name());
@@ -61,15 +58,16 @@ ROS2Visualizer::ROS2Visualizer(std::shared_ptr<rclcpp::Node> node, std::shared_p
   pub_points_msckf = node->create_publisher<sensor_msgs::msg::PointCloud2>("points_msckf", 2);
   PRINT_DEBUG("Publishing: %s\n", pub_points_msckf->get_topic_name());
   pub_points_slam = node->create_publisher<sensor_msgs::msg::PointCloud2>("points_slam", 2);
-  PRINT_DEBUG("Publishing: %s\n", pub_points_msckf->get_topic_name());
+  PRINT_DEBUG("Publishing: %s\n", pub_points_slam->get_topic_name());
   pub_points_aruco = node->create_publisher<sensor_msgs::msg::PointCloud2>("points_aruco", 2);
   PRINT_DEBUG("Publishing: %s\n", pub_points_aruco->get_topic_name());
   pub_points_sim = node->create_publisher<sensor_msgs::msg::PointCloud2>("points_sim", 2);
   PRINT_DEBUG("Publishing: %s\n", pub_points_sim->get_topic_name());
 
   // Our tracking image
-  it_pub_tracks = it.advertise("trackhist", 2);
+  it_pub_tracks = image_transport::create_publisher(node.get(), "trackhist");
   PRINT_DEBUG("Publishing: %s\n", it_pub_tracks.getTopic().c_str());
+  
 
   // Groundtruth publishers
   pub_posegt = node->create_publisher<geometry_msgs::msg::PoseStamped>("posegt", 2);
@@ -86,8 +84,8 @@ ROS2Visualizer::ROS2Visualizer(std::shared_ptr<rclcpp::Node> node, std::shared_p
   pub_loop_point = node->create_publisher<sensor_msgs::msg::PointCloud>("loop_feats", 2);
   pub_loop_extrinsic = node->create_publisher<nav_msgs::msg::Odometry>("loop_extrinsic", 2);
   pub_loop_intrinsics = node->create_publisher<sensor_msgs::msg::CameraInfo>("loop_intrinsics", 2);
-  it_pub_loop_img_depth = it.advertise("loop_depth", 2);
-  it_pub_loop_img_depth_color = it.advertise("loop_depth_colored", 2);
+  it_pub_loop_img_depth = image_transport::create_publisher(node.get(), "loop_depth");
+  it_pub_loop_img_depth_color = image_transport::create_publisher(node.get(), "loop_depth_colored");
 
   // option to enable publishing of global to IMU transformation
   if (node->has_parameter("publish_global_to_imu_tf")) {
@@ -172,14 +170,21 @@ ROS2Visualizer::ROS2Visualizer(std::shared_ptr<rclcpp::Node> node, std::shared_p
 
   // Start thread for the image publishing
   if (_app->get_params().use_multi_threading_pubs) {
-    std::thread thread([&] {
+    stop_pub_thread_ = false;
+    pub_images_thread_ = std::thread([this] {
       rclcpp::Rate loop_rate(20);
-      while (rclcpp::ok()) {
+      while (rclcpp::ok() && !stop_pub_thread_) {
         publish_images();
         loop_rate.sleep();
       }
     });
-    thread.detach();
+  }
+}
+
+ROS2Visualizer::~ROS2Visualizer() {
+  stop_pub_thread_ = true;
+  if (pub_images_thread_.joinable()) {
+    pub_images_thread_.join();
   }
 }
 
@@ -242,13 +247,14 @@ void ROS2Visualizer::setup_subscribers(std::shared_ptr<ov_core::YamlParser> pars
 
   // GPS: subscribe always for debugging/visualization purposes
   //    VioManager (_app) will skip gps update if disabled
-  // if (_app->get_params().gps.enabled) {
-    std::string topic_gps = "/gps/fix";
-    parser->parse_config("topic_gps", topic_gps, false);
-    sub_gps = _node->create_subscription<sensor_msgs::msg::NavSatFix>(
-        topic_gps, rclcpp::SensorDataQoS(), std::bind(&ROS2Visualizer::callback_gps, this, std::placeholders::_1));
-    PRINT_INFO("subscribing to GPS: %s\n", topic_gps.c_str());
+  std::string topic_gps = "/gps/fix";
+  parser->parse_config("topic_gps", topic_gps, false);
+  sub_gps = _node->create_subscription<sensor_msgs::msg::NavSatFix>(
+      topic_gps, rclcpp::SensorDataQoS(), std::bind(&ROS2Visualizer::callback_gps, this, std::placeholders::_1));
+  PRINT_INFO("subscribing to GPS: %s\n", topic_gps.c_str());
 
+  if(_app->get_params().gps.enabled)
+  {
     parser->parse_config("gps_datum_source", gps_datum_source, 0);
     PRINT_INFO("gps_datum_source: %d\n", gps_datum_source);
 
@@ -288,8 +294,9 @@ void ROS2Visualizer::setup_subscribers(std::shared_ptr<ov_core::YamlParser> pars
         });
     }else{
       // Datum set from first GPS position received
+      gps_datum_source = 2; // use first valid fix as datum
     }
-  // }
+  }
 }
 
 void ROS2Visualizer::visualize() {
@@ -587,19 +594,28 @@ void ROS2Visualizer::callback_gps(const sensor_msgs::msg::NavSatFix::SharedPtr m
     return;
   }
 
-  // Datum = first valid fix, unless fixed by the "gps_datum" config parameter (see setup_subscribers)
-  if (!gps_datum_set && gps_datum_source == 2) {
+  if(_app->get_params().gps.enabled) // GPS update logic
+  {
+    // Datum = first valid fix, unless fixed by the "gps_datum" config parameter (see setup_subscribers)
+    if (!gps_datum_set && gps_datum_source == 2) {
+      gps_datum_lat = msg->latitude;
+      gps_datum_lon = msg->longitude;
+      gps_datum_alt = msg->altitude;
+      gps_datum_set = true;
+      PRINT_INFO(GREEN "[GPS]: datum set from first valid fix: lat=%.8f, lon=%.8f, alt=%.3f\n" RESET, gps_datum_lat, gps_datum_lon,
+                gps_datum_alt);
+    }
+
+    if(!gps_datum_set && gps_datum_source == 1) {
+      PRINT_WARNING(YELLOW "[GPS]: waiting for datum from topic\n" RESET);
+      return;
+    }
+  }else if(!gps_datum_set) // backend-only logic
+  {
     gps_datum_lat = msg->latitude;
     gps_datum_lon = msg->longitude;
     gps_datum_alt = msg->altitude;
     gps_datum_set = true;
-    PRINT_INFO(GREEN "[GPS]: datum set from first valid fix: lat=%.8f, lon=%.8f, alt=%.3f\n" RESET, gps_datum_lat, gps_datum_lon,
-               gps_datum_alt);
-  }
-
-  if(!gps_datum_set && gps_datum_source == 1) {
-    PRINT_WARNING(YELLOW "[GPS]: waiting for datum from topic\n" RESET);
-    return;
   }
 
   // Convert LLA (WGS84) -> local ENU using our datum
@@ -1050,6 +1066,11 @@ void ROS2Visualizer::publish_images() {
   last_visualization_timestamp_image = _app->get_state()->_timestamp;
 
   // Check if we have subscribers
+  if (!it_pub_tracks) {
+      return;
+  }
+  if (stop_pub_thread_)
+    return;
   if (it_pub_tracks.getNumSubscribers() == 0)
     return;
 

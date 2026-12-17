@@ -4,6 +4,7 @@
 #include <gtsam/inference/Symbol.h>
 #include <gtsam/nonlinear/NonlinearFactorGraph.h>
 #include <gtsam/nonlinear/Values.h>
+#include <gtsam/nonlinear/IncrementalFixedLagSmoother.h>
 
 #include <algorithm>
 #include <cmath>
@@ -133,8 +134,11 @@ public:
     virtual void reset() = 0;
 
     /// Drain measurements up to `ctx.current_kf_timestamp` and append factors to `out_factors`
+    ///     and if applicable append new values and timestamps to `out_values` and `out_timestamps` 
     virtual void produceFactors(const FactorContext& ctx,
-                                gtsam::NonlinearFactorGraph& out_factors) = 0;
+                            gtsam::NonlinearFactorGraph& out_factors,
+                            gtsam::Values& out_values,
+                            gtsam::FixedLagSmoother::KeyTimestampMap& out_timestamps) = 0;
 };
 
 } // namespace ov_gtsam_backend

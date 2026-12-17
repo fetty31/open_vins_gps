@@ -92,6 +92,8 @@ public:
    * @param sim Simulator if we are simulating
    */
   ROS2Visualizer(std::shared_ptr<rclcpp::Node> node, std::shared_ptr<VioManager> app, std::shared_ptr<Simulator> sim = nullptr);
+  
+  ~ROS2Visualizer();
 
   /**
    * @brief Will setup ROS subscribers and callbacks
@@ -222,6 +224,9 @@ protected:
 
   // Thread atomics
   std::atomic<bool> thread_update_running;
+
+  std::atomic<bool> stop_pub_thread_{false};
+  std::thread pub_images_thread_;
 
   /// Queue up camera measurements sorted by time and trigger once we have
   /// exactly one IMU measurement with timestamp newer than the camera measurement

@@ -61,9 +61,9 @@ VioManager::VioManager(VioManagerOptions &params_) : thread_init_running(false),
   this->params = params_;
   params.print_and_load_estimator();
   params.print_and_load_noise();
+  params.print_and_load_gps();
   params.print_and_load_state();
   params.print_and_load_trackers();
-  params.print_and_load_gps();
   params.print_and_load_backend();
 
   // This will globally set the thread count we will use
@@ -846,16 +846,6 @@ void VioManager::do_feature_propagate_update(const ov_core::CameraData &message)
 
     prev_gtsam_kf_timestamp = now;
   }
-
-  // if(gtsam_backend)
-  // {
-  //   auto imu_clone = state->_clones_IMU.at(state->_timestamp);
-  //   // or state->_imu ??
-
-  //   gtsam_backend->processKeyframe(state->_timestamp, 
-  //                             ov_gtsam_backend::GTSAMUtils::toGtsamPose(*imu_clone));
-  // }
-
 
   // Finally marginalize the oldest clone if needed
   StateHelper::marginalize_old_clone(state);

@@ -112,6 +112,8 @@ void BackendFixedLag::initializeWithNoise(double timestamp,
 
     smoother_.update(new_factors_, new_values_, new_timestamps_);
 
+    last_estimate_ = smoother_.calculateEstimate();
+
     new_factors_.resize(0);
     new_values_.clear();
     new_timestamps_.clear();
@@ -273,6 +275,7 @@ void BackendFixedLag::processKeyframeWorker(PendingKeyframe&& kf) {
 
         gtsam::Pose3 rel_pose_meas = last_keyframe_pose_.between(kf.pose);
 
+        // 1. Add IMU + BetweenFactor + predicted X(curr_k), V(curr_k), B(curr_k)
         new_factors_.add(gtsam::CombinedImuFactor(X(prev_k), V(prev_k),
                                                   X(curr_k), V(curr_k),
                                                   B(prev_k), B(curr_k),
@@ -296,6 +299,27 @@ void BackendFixedLag::processKeyframeWorker(PendingKeyframe&& kf) {
 
         active_keyframe_timestamps_.push_back({curr_k, kf.timestamp});
 
+        // 2. Estimate view including predicted X(curr_k) and stage provider factors
+        last_estimate_.insert(X(curr_k), predicted_state.pose());
+
+        std::vector<std::shared_ptr<IFactorProvider>> providers_snapshot;
+        {
+            std::lock_guard<std::mutex> prov_lck(providers_mtx_);
+            providers_snapshot = providers_;
+        }
+        FactorContext ctx{
+            kf.timestamp,
+            curr_k,
+            last_estimate_,
+            active_keyframe_timestamps_,
+            config_.gps_max_time_diff
+        };
+        // Invoke all registered factor providers (GPS, Velocity, ZUPT, etc.) to stage new factors (and values/timestamps if applicable)
+        for (auto& provider : providers_snapshot) {
+            provider->produceFactors(ctx, new_factors_, new_values_, new_timestamps_);
+        }
+
+        // 3. Single smoother update with IMU + Between + GPS/alignment + (e.g. ZUPT, Velocity, etc) factors
         try {
             const auto t_upd_0 = Clock::now();
             smoother_.update(new_factors_, new_values_, new_timestamps_);
@@ -334,41 +358,25 @@ void BackendFixedLag::processKeyframeWorker(PendingKeyframe&& kf) {
             last_keyframe_pose_ = kf.pose;
 
             const auto t_est_0 = Clock::now();
-            const gtsam::Values estimate = smoother_.calculateEstimate();
-            pruneMarginalizedKeyframes(estimate);
+            last_estimate_ = smoother_.calculateEstimate();
+            pruneMarginalizedKeyframes(last_estimate_);
             const auto t_est_1 = Clock::now();
             estimate_ms = std::chrono::duration<double, std::milli>(t_est_1 - t_est_0).count();
 
             // Capture graph for visualization
-            graph_inspector_.maybeCapture(kf.timestamp, smoother_, estimate);
-
-            // Invoke all registered factor providers (GPS, Velocity, ZUPT, etc.) to stage factors into new_factors_
-            std::vector<std::shared_ptr<IFactorProvider>> providers_snapshot;
-            {
-                std::lock_guard<std::mutex> prov_lck(providers_mtx_);
-                providers_snapshot = providers_;
-            }
-            FactorContext ctx{
-                kf.timestamp,
-                curr_k,
-                estimate,
-                active_keyframe_timestamps_,
-                config_.gps_max_time_diff
-            };
-            for (auto& provider : providers_snapshot) {
-                provider->produceFactors(ctx, new_factors_);
-            }
+            graph_inspector_.maybeCapture(kf.timestamp, smoother_, last_estimate_);
+            
+            // Cache current state and trajectory
+            gtsam::NavState latest_nav(last_estimate_.at<gtsam::Pose3>(X(curr_k)),
+                                       last_estimate_.at<gtsam::Vector3>(V(curr_k)));
+            gtsam::imuBias::ConstantBias latest_bias = last_estimate_.at<gtsam::imuBias::ConstantBias>(B(curr_k));
 
             window_size = active_keyframe_timestamps_.size();
-
-            gtsam::NavState latest_nav(estimate.at<gtsam::Pose3>(X(curr_k)),
-                                       estimate.at<gtsam::Vector3>(V(curr_k)));
-            gtsam::imuBias::ConstantBias latest_bias = estimate.at<gtsam::imuBias::ConstantBias>(B(curr_k));
 
             std::vector<TimedPose> traj;
             traj.reserve(window_size);
             for (const auto& [kf_id, kf_time] : active_keyframe_timestamps_) {
-                traj.push_back({kf_time, estimate.at<gtsam::Pose3>(X(kf_id))});
+                traj.push_back({kf_time, last_estimate_.at<gtsam::Pose3>(X(kf_id))});
             }
 
             Eigen::Matrix<double, 6, 6> latest_pose_cov = Eigen::Matrix<double, 6, 6>::Zero();
@@ -523,4 +531,11 @@ bool BackendFixedLag::getGpsAlignmentResult(GpsEnuAligner::Result& out) const {
         return false;
     }
     return gps_provider_->getAlignmentResult(out);
+}
+
+bool BackendFixedLag::getFirstGpsAlignmentResult(GpsEnuAligner::Result& out) const {
+    if (!gps_provider_) {
+        return false;
+    }
+    return gps_provider_->getFirstAlignmentResult(out);
 }

@@ -59,12 +59,9 @@ list(APPEND ament_libraries
         tf2_geometry_msgs
         std_msgs
         geometry_msgs
-<<<<<<< HEAD
-        visualization_msgs
-=======
-        geographic_msgs
->>>>>>> datum_from_topic
         sensor_msgs
+        geographic_msgs
+        visualization_msgs
         nav_msgs
         cv_bridge
         image_transport

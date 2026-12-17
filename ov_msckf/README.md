@@ -12,9 +12,40 @@ update against the fix, and marginalizes the clone again. No pose is ever interp
 
 **→ [Design notes: derivation, rationale, measured results and tuning](../docs/gps-fusion.md)**
 
-This page covers usage only.
+## GTSAM factor-graph backend
 
-### Enabling it
+This package also contains an optional GTSAM fixed-lag factor-graph backend. The GPS EKF update and
+the factor-graph backend are both included so their GPS-aided estimates can be compared on the same
+datasets and under the same conditions. They are separate estimators: the EKF GPS update corrects
+the OpenVINS MSCKF state, while the GTSAM backend maintains and publishes its own estimate. Enabling
+both allows a side-by-side comparison without replacing the OpenVINS front end or initialization.
+
+At present, the graph uses IMU preintegration factors, relative-pose factors from OpenVINS keyframes,
+and GPS position factors. It is initialized from OpenVINS' initialized state and receives its
+keyframes from the same visual-inertial pipeline. This keeps the front end, feature tracking, and
+initialization common to both approaches; the current graph is therefore a backend comparison, not a
+standalone visual estimator. Direct visual-landmark factors are not yet part of the graph.
+
+The longer-term plan is to add visual landmarks as GTSAM smart factors, and potentially incorporate
+other measurement sources. Keeping the graph backend inside OpenVINS makes that possible while
+reusing its front end and initialization process, rather than building a separate visual pipeline.
+
+### Enabling and comparing both
+
+The EKF GPS updater is controlled by `gps_enabled` in the estimator configuration. The backend is
+controlled by `gtsam_backend.enabled` in the external GTSAM configuration file (referenced by
+`relative_config_gtsam`); GPS factors inside that backend are independently controlled by
+`gps.active`. Enable the EKF updater and the backend together to produce both estimates from the same
+run. Disable either path when evaluating it alone, and keep the input data, initialization, GPS
+measurements, and noise assumptions consistent for a fair comparison.
+
+GTSAM is a build dependency for `ov_msckf`. Example backend settings are in
+[`config/mun_frl/gtsam_backend.yaml`](../config/mun_frl/gtsam_backend.yaml) and
+[`config/smartnav/gtsam_backend.yaml`](../config/smartnav/gtsam_backend.yaml).
+
+This page covers usage only; see the design notes for the GPS EKF details.
+
+### Enabling the EKF GPS update
 
 Set `gps_enabled: true` in your `estimator_config.yaml`. See
 [`config/gps_example/`](../config/gps_example/) for a fully commented starting point, or the `gps_*`

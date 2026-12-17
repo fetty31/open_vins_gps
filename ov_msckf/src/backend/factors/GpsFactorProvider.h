@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/factors/FactorProvider.h"
+#include "backend/factors/GpsEnuFactor.h"
 #include "backend/utils/GpsEnuAligner.h"
 #include "backend/utils/GTSAMUtils.h"
 #include "backend/BackendFixedLagOptions.h"
@@ -16,7 +17,11 @@ namespace ov_gtsam_backend {
 
 class GpsFactorProvider : public IFactorProvider {
 public:
+
     explicit GpsFactorProvider(const BackendOptions& config);
+
+    static gtsam::Symbol T(size_t i) { return gtsam::Symbol('t', i); }
+    static gtsam::Symbol Y(size_t i) { return gtsam::Symbol('y', i); }
 
     std::string name() const override { return "GPS"; }
 
@@ -31,10 +36,13 @@ public:
     void reset() override;
 
     void produceFactors(const FactorContext& ctx,
-                        gtsam::NonlinearFactorGraph& out_factors) override;
+                        gtsam::NonlinearFactorGraph& out_factors,
+                        gtsam::Values& out_values,
+                        gtsam::FixedLagSmoother::KeyTimestampMap& out_timestamps) override;
 
     /// Non-blocking alignment query for ROS2Visualizer & ENU state conversion
     bool getAlignmentResult(GpsEnuAligner::Result& out) const;
+    bool getFirstAlignmentResult(GpsEnuAligner::Result& out) const;
 
 private:
     struct PendingGps {
@@ -56,6 +64,10 @@ private:
 
     mutable std::mutex align_mtx_;
     GpsEnuAligner::Result cached_align_;
+    GpsEnuAligner::Result first_cached_align_;
+
+    // Member variable
+    bool align_vars_inserted_{false};
 };
 
 } // namespace ov_gtsam_backend

@@ -2,7 +2,7 @@
 
 gtsam_backend:
   enabled: true
-  lag_seconds: 25.0
+  lag_seconds: 5.0
 
 isam2:
   relinearize_threshold: 0.01     # Default 0.1 is too coarse for IMU + Pose3
@@ -26,7 +26,7 @@ noise_models:
   prior_vel_sigmas: [0.1, 0.1, 0.1]
   prior_bias_sigmas: [1.0e-3, 1.0e-3, 1.0e-3, 1.0e-4, 1.0e-4, 1.0e-4] # [acc(3), gyro(3)]
   rel_pose_sigmas: [0.01, 0.01, 0.01, 0.02, 0.02, 0.02]   # [rx, ry, rz, tx, ty, tz]
-  rel_pose_covariance_scale: 1.5
+  rel_pose_covariance_scale: 2.5
   gps_sigmas: [0.5, 0.5, 1.0]
 
 gps:
@@ -42,6 +42,7 @@ gps_aligner:
   noise_floor: 0.5
   baseline_consistency_tol: 0.15
   resid_to_baseline_tol: 0.20
+  estimate_online: true
 
 debug:
   dump_graph_on_exception: true

@@ -64,6 +64,7 @@ struct BackendOptions {
 
   // GPS-ENU Aligner configuration
   GpsEnuAligner::Options gps_aligner_config;
+  bool gps_alignment_online = false;
 
   // Debugging & Fault Diagnostics
   bool debug_dump_graph_on_exception = true;
@@ -176,6 +177,7 @@ struct BackendOptions {
       parser->parse_external("relative_config_gtsam", "gps_aligner", "noise_floor", gps_aligner_config.noise_floor, false);
       parser->parse_external("relative_config_gtsam", "gps_aligner", "baseline_consistency_tol", gps_aligner_config.baseline_consistency_tol, false);
       parser->parse_external("relative_config_gtsam", "gps_aligner", "resid_to_baseline_tol", gps_aligner_config.resid_to_baseline_tol, false);
+      parser->parse_external("relative_config_gtsam", "gps_aligner", "estimate_online", gps_alignment_online, false);
 
       // Debugging (debug:)
       parser->parse_external("relative_config_gtsam", "debug", "dump_graph_on_exception", debug_dump_graph_on_exception, false);
@@ -230,6 +232,7 @@ struct BackendOptions {
     PRINT_DEBUG("    - noise_floor: %.3f\n", gps_aligner_config.noise_floor);
     PRINT_DEBUG("    - baseline_consistency_tol: %.3f\n", gps_aligner_config.baseline_consistency_tol);
     PRINT_DEBUG("    - resid_to_baseline_tol: %.3f\n", gps_aligner_config.resid_to_baseline_tol);
+    PRINT_DEBUG("    - estimate_online: %d\n", gps_alignment_online);
     PRINT_DEBUG("  - debug:\n");
     PRINT_DEBUG("    - dump_graph_on_exception: %d\n", debug_dump_graph_on_exception);
     PRINT_DEBUG("    - dump_dir: %s\n", debug_dump_dir.c_str());
