@@ -55,7 +55,9 @@ zupt_only_at_beginning: true
 
 # GPS fusion: single-filter, position-domain (i.e. loosely coupled -- the measurement is a receiver PVT
 # solution, not raw pseudoranges). See ov_msckf/src/update/UpdaterGPS.h for the full design notes.
-gps_enabled: false
+# GPS fusion: single-filter, position-domain (i.e. loosely coupled -- the measurement is a receiver PVT
+# solution, not raw pseudoranges). See ov_msckf/src/update/UpdaterGPS.h for the full design notes.
+gps_enabled: false # if we should fuse GPS into the filter (requires a valid NavSatFix topic)
 gps_chi2_multipler: 5.0 # chi2 gate multiplier applied to both per-fix updates and the delayed-init gate
 gps_noise_floor: 0.5 # minimum std (meters, per axis) we floor the reported fix covariance to
 gps_noise_multiplier: 1.0 # multiplier applied to the (floored) covariance from the GPS message
@@ -160,6 +162,7 @@ use_mask: false
 # imu config should also have the correct noise values
 relative_config_imu: "kalibr_imu_chain.yaml"
 relative_config_imucam: "kalibr_imucam_chain.yaml"
+relative_config_gtsam: "gtsam_backend.yaml"
 
 
 

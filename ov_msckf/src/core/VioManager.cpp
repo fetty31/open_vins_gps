@@ -261,6 +261,10 @@ void VioManager::feed_measurement_gps(const ov_core::GpsData &message) {
     }
   }
 
+  if (updaterGPS == nullptr) {
+    return;
+  }
+
   // GPS Updater logic
   std::lock_guard<std::mutex> lck(gps_queue_mtx);
   if (!gps_queue.empty() && message_corrected.timestamp < gps_queue.back().timestamp) {
