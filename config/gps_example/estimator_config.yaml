@@ -79,7 +79,8 @@ gps_gap_max_sigma: 25.0 # ceiling (meters, 1-sigma) on the cumulative inflation 
 gps_max_late_dt: 0.5 # fixes older than (state time - this) are dropped with a warning instead of processed
 topic_gps: "/gps/fix" # ROS topic for sensor_msgs/NavSatFix (overridable via ROS param topic_gps, e.g. -p topic_gps:=...)
 # gps_datum: [42.293227, -71.263640, 50.0] # optional fixed [lat, lon, alt] datum; if omitted the first valid fix is used
-
+gps_datum_source: 1 # 1 = use datum from topic, 0 = use fixed datum, otherwise use first GPS fix
+datum_topic: "/ap/gps_global_origin/filtered" # topic for the GPS datum if gps_datum_source is 1
 # ==================================================================
 # ==================================================================
 
